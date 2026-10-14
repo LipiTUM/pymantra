@@ -1,9 +1,170 @@
 from typing import Dict, Tuple, Union
 import numpy as np
 import pandas as pd
-from scipy.stats import norm
+from scipy.stats import norm, spearmanr
 
 from pymantra.network.enrichment.spearman import spearmans_correlation
+
+
+def fisher_z_test(
+    r1: np.ndarray, n1: int, r2: np.ndarray, n2: int,
+    spearman: bool = False
+) -> np.ndarray:
+    """Test whether two (Spearman/Pearson) correlation coefficients differ
+
+    Uses the Fisher z-transformation to test the null hypothesis that `r1`
+    and `r2`, computed on independent samples of size `n1` and `n2`, come
+    from populations with the same correlation.
+
+    Parameters
+    ----------
+    r1 : np.ndarray
+        Correlation coefficient(s) for group 1
+    n1 : int
+        Sample size group 1 was computed on
+    r2 : np.ndarray
+        Correlation coefficient(s) for group 2, same shape as `r1`
+    n2 : int
+        Sample size group 2 was computed on
+    spearman : bool, False
+        Use the Fieller et al. (1957) variance 1.06 / (n - 3) for Spearman
+        correlations instead of the Pearson 1 / (n - 3)
+
+    Returns
+    -------
+    np.ndarray
+        Two-sided p-value(s), same shape as `r1`/`r2`
+    """
+    z1 = np.arctanh(r1)
+    z2 = np.arctanh(r2)
+    c = 1.06 if spearman else 1.
+    se = np.sqrt(c / (n1 - 3) + c / (n2 - 3))
+    z = (z1 - z2) / se
+    return 2 * norm.sf(np.abs(z))
+
+
+def permutation_correlation_test(
+    x1: np.ndarray, y1: np.ndarray, x2: np.ndarray, y2: np.ndarray,
+    n_perms: int = 1000, seed: int = 0
+) -> float:
+    """Permutation test for a difference in Spearman correlation
+
+    Fallback for `fisher_z_test` when sample sizes are small and/or unequal.
+    Pools both groups' samples and repeatedly re-splits them into groups of
+    the original sizes to build an empirical null distribution for the
+    correlation difference.
+
+    Parameters
+    ----------
+    x1, y1 : np.ndarray
+        Paired samples for group 1
+    x2, y2 : np.ndarray
+        Paired samples for group 2
+    n_perms : int, 1000
+        Number of label permutations
+    seed : int, 0
+        Random seed
+
+    Returns
+    -------
+    float
+        Two-sided empirical p-value
+    """
+    n1 = x1.shape[0]
+    x = np.concatenate([x1, x2])
+    y = np.concatenate([y1, y2])
+    observed = spearmanr(x1, y1)[0] - spearmanr(x2, y2)[0]
+
+    rng = np.random.default_rng(seed)
+    idx = np.arange(x.shape[0])
+    null_diffs = np.zeros(n_perms)
+    for i in range(n_perms):
+        rng.shuffle(idx)
+        g1, g2 = idx[:n1], idx[n1:]
+        null_diffs[i] = (
+            spearmanr(x[g1], y[g1])[0] - spearmanr(x[g2], y[g2])[0])
+
+    return (np.abs(null_diffs) >= np.abs(observed)).mean()
+
+
+def differential_correlation(
+    residuals: Union[Dict[str, pd.Series], pd.DataFrame],
+    groups: pd.Series, multiomics_data: pd.DataFrame,
+    comparison: Tuple[str, str] = None, method: str = "fisher",
+    n_perms: int = 1000, seed: int = 0, **kwargs
+) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """Test for a group difference in multi-omics/reaction correlation
+
+    Fixes the previous approach of thresholding each group's correlations at
+    p<0.05 independently and subtracting counts, which is not a statistical
+    test and is biased by unequal group sizes. Runs
+    :py:func:`associate_multiomics_ld` per group and tests the difference in
+    correlation coefficients directly.
+
+    Parameters
+    ----------
+    residuals : Dict[str, pd.Series] | pd.DataFrame
+        As in :py:func:`associate_multiomics_ld`
+    groups : pd.Series
+        Sample group annotation
+    multiomics_data : pd.DataFrame
+        Multi-omics data to associate the reactions to
+    comparison : Tuple[str, str], optional
+        Groups to compare, see :py:func:`associate_multiomics_ld`
+    method : str, "fisher"
+        Either "fisher" (closed-form Fisher z-test, fast, assumes
+        reasonably large samples) or "permutation" (empirical, safer for
+        small/unequal group sizes)
+    n_perms : int, 1000
+        Number of permutations, only used if `method` is "permutation"
+    seed : int, 0
+        Random seed, only used if `method` is "permutation"
+    kwargs
+        Additional keyword arguments passed to
+        :py:func:`associate_multiomics_ld`
+
+    Returns
+    -------
+    Tuple[pd.DataFrame, pd.DataFrame]
+        Correlation difference (group 1 - group 2) and two-sided p-values,
+        both as multi-omics x reaction data frames
+    """
+    associations, _ = associate_multiomics_ld(
+        residuals, groups, multiomics_data, comparison=comparison, **kwargs)
+    if comparison is None:
+        comparison = list(associations.keys())
+    group1, group2 = comparison
+    r1, r2 = associations[group1], associations[group2]
+    n1 = int((groups == group1).sum())
+    n2 = int((groups == group2).sum())
+
+    diff_r = r1 - r2
+    if method == "fisher":
+        diff_pvals = pd.DataFrame(
+            fisher_z_test(r1.values, n1, r2.values, n2),
+            index=r1.index, columns=r1.columns
+        )
+    elif method == "permutation":
+        res_df = (
+            pd.DataFrame.from_dict(residuals)
+            if isinstance(residuals, dict) else residuals)
+        group_mask = groups == group1
+        pvals = np.zeros(r1.shape)
+        for i, feature in enumerate(r1.index):
+            for j, reaction in enumerate(r1.columns):
+                pvals[i, j] = permutation_correlation_test(
+                    multiomics_data.loc[group_mask, feature].values,
+                    res_df.loc[group_mask, reaction].values,
+                    multiomics_data.loc[~group_mask, feature].values,
+                    res_df.loc[~group_mask, reaction].values,
+                    n_perms=n_perms, seed=seed
+                )
+        diff_pvals = pd.DataFrame(pvals, index=r1.index, columns=r1.columns)
+    else:
+        raise ValueError(
+            f"'method' must be 'fisher' or 'permutation', not {method}")
+
+    return diff_r, diff_pvals
 
 
 def associate_multiomics_ld(

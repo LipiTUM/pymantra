@@ -39,13 +39,22 @@ struct edge_props {
 };
 
 
+// graph-level properties: null mean/SD of the summed node objective of
+// random connected subgraphs, indexed by subgraph size (empty = no size
+// calibration)
+struct graph_props {
+    vector<double> size_mean;
+    vector<double> size_sd;
+};
+
+
 /* NOTE: since we do not do any add/remove operations on the main graph
  *       the time complexity of listS does not come into play. Hence,
  *       using vecS to reduce per-vertex space overhead and have a lower
  *       constant time factor on iterator operators.
  */
 typedef boost::adjacency_list<boost::vecS, boost::vecS, boost::undirectedS,
-                              vertex_props, edge_props> Graph;
+                              vertex_props, edge_props, graph_props> Graph;
 typedef typename boost::graph_traits<Graph> GraphTrait;
 
 typedef typename GraphTrait::vertex_iterator VertexIter;

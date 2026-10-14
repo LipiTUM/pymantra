@@ -15,6 +15,7 @@ from pymantra.statics import NODE_TYPE_NAMES, EDGE_BY_NODE_TYPE
 from pymantra.network.exceptions import GraphComponentError
 
 from .LSO.lso import LocalSearchOptimization, reaction_graph_extraction
+from .module_scores import bum_scores, node_pvalues, size_null
 
 
 _REACTION_EDGE = "REACTION_REACTION"
@@ -358,6 +359,10 @@ class LocalSearch(ABC):
             "'_prepare_graph' is only implemented in subclasses"
         )
 
+    def _set_objectives(self, groups):
+        """Set node objectives computed in python before a search; only
+        used by subclasses with python-side objectives"""
+
     def run_local_search(
         self, groups: Tuple[str, str] = None, n_threads: int = 1,
         seed_size: int = None, min_comp_size: int = 25
@@ -383,6 +388,7 @@ class LocalSearch(ABC):
 
         """
         graph = self._prepare_graph()
+        self._set_objectives(groups)
 
         if seed_size is None:
             seed_size = self._base_seed_size
@@ -424,6 +430,7 @@ class LocalSearch(ABC):
             Minimum component size to run a local search on the component
         """
         graph = self._prepare_graph()
+        self._set_objectives(groups)
 
         if seed_size is None:
             seed_size = self._base_seed_size
@@ -471,6 +478,7 @@ class LocalSearch(ABC):
             # is no seed available which meets the minimum node
             # requirements
             try:
+                self._reseed()
                 self._set_seed(seed_size, comp)
             except GraphComponentError as gce:
                 warn(
@@ -507,6 +515,7 @@ class LocalSearch(ABC):
                 # is no seed available which meets the minimum node
                 # requirements
                 try:
+                    self._reseed()
                     self._set_seed(seed_size, comp)
                 except GraphComponentError as gce:
                     warn(
@@ -551,6 +560,10 @@ class LocalSearch(ABC):
             otherwise ignored.
         """
         self.lso.set_seed(seed, seed_size)
+
+    def _reseed(self):
+        # C++ RNG follows np.random.seed, like the seed node selection
+        self.lso.set_rng_seed(int(np.random.randint(2 ** 31)))
 
     def _set_seed(
         self, seed_size: int, seed_options: Set[str]
@@ -921,7 +934,8 @@ class MetaboliteLocalSearch(LocalSearch):
         reaction-reaction edges either passed by or extracted from the graph
         passed to the constructor
     """
-    __slots__ = ["reaction_edges"]
+    __slots__ = ["reaction_edges", "_objective", "_bum_args",
+                 "_score_graph", "_objectives_for", "_node_scores"]
 
     reaction_edges: set
 
@@ -929,7 +943,8 @@ class MetaboliteLocalSearch(LocalSearch):
         self, network: nx.Graph, temp: float, delta_min: float,
         l_min: int, l_max: int, max_iter: int, p: float = 2,
         objective_function="ld_reactions",
-        is_reaction_graph: bool = False, **kwargs
+        is_reaction_graph: bool = False, fdr: float = .05,
+        size_calibration: bool = True, n_size_samples: int = 1000, **kwargs
     ):
         """Initialize a MetaboliteLocalSearch object
 
@@ -953,25 +968,54 @@ class MetaboliteLocalSearch(LocalSearch):
         delta_min : float
             Minimum improvement per iteration
         l_min : int
-            Minimal solution size
+            Minimal solution size. Values below ~5 rarely give interpretable
+            modules.
         l_max : int
-            Maximal solution size
+            Maximal solution size. None: number of reactions with data.
         max_iter : int
             Maximum number of iterations before local search is stopped,
             if the (sub)optimal results has not been found
         p : Optional[float], default 2.
             Which :math:`L^p`(Minkowski)-norm to use in the objective
-            function.
-        objective_function : Optional[str], default 'metabolic_reactions'
-            Currently changing this option is not supported
+            function. Not used by "bum".
+        objective_function : Optional[str], default 'ld_reactions'
+            Any objective of :class:`LocalSearchOptimization`, e.g.
+            "ld_reactions": :math:`\\|1 - p\\|_p / |S|` with Welch p-values
+            computed in C++ (saturates and depends on the solution size,
+            kept for backwards compatibility). "bum": sum of beta-uniform
+            mixture log-likelihood node scores from rank-sum p-values,
+            size-calibrated against random connected subgraphs (see
+            :mod:`pymantra.network.enrichment.module_scores`).
         is_reaction_graph : Optional[bool], default False
             Whether `network` is a reaction-reaction or a
             metabolite-reaction graph
+        fdr : float, 0.05
+            Only "bum": FDR level at which node scores change sign. Lower
+            values give smaller modules.
+        size_calibration : bool, True
+            Only "bum": maximise the z-score of the summed node score
+            against random connected subgraphs of the same size instead of
+            the raw sum
+        n_size_samples : int, 1000
+            Only "bum": random connected subgraphs for the size null
         kwargs
             Keyword arguments to pass to :class:LocalSearchOptimization`.
             Note that "min_reactions" is automatically set to `l_min`, passing
             it will have no effect.
         """
+        self._objective = objective_function
+        self._bum_args = {"fdr": fdr, "size_calibration": size_calibration,
+                          "n_size_samples": n_size_samples}
+        self._objectives_for = None
+        self._node_scores = {}
+        cpp_objective = "precomputed_sum" if objective_function == "bum" \
+            else objective_function
+        if l_max is None:
+            l_max = sum(
+                1 for _, d in network.nodes(data=True)
+                if d.get("node_type", "reaction") == "reaction" and
+                ("data" in d or "vec_group_data" in d)
+            )
         # automatically overwriting "min_reactions
         kwargs["min_reactions"] = l_min
 
@@ -985,8 +1029,9 @@ class MetaboliteLocalSearch(LocalSearch):
                         "vec_group_data" in network.nodes[node].keys():
                     self._data_nodes.add(node)
 
+            self._score_graph = network.subgraph(self._data_nodes)
             super().__init__(
-                network, objective_function=objective_function,
+                network, objective_function=cpp_objective,
                 temp=temp, delta_min=delta_min, l_min=l_min,
                 l_max=l_max, max_iter=max_iter, p=p, **kwargs
             )
@@ -1026,9 +1071,10 @@ class MetaboliteLocalSearch(LocalSearch):
                         edge[0], edge[1], edge_type=_REACTION_EDGE)
 
             # build LSO object only on reactions nodes
+            self._score_graph = reaction_graph
             super().__init__(
                 reaction_graph,
-                objective_function=objective_function,
+                objective_function=cpp_objective,
                 temp=temp, delta_min=delta_min, l_min=l_min,
                 l_max=l_max, max_iter=max_iter, p=p, **kwargs
             )
@@ -1045,6 +1091,52 @@ class MetaboliteLocalSearch(LocalSearch):
         graph = nx.from_edgelist(self.reaction_edges)
         nx.set_node_attributes(graph, values='reaction', name='node_type')
         return graph
+
+    def _set_objectives(self, groups):
+        if self._objective != "bum":
+            return
+        vec_data = nx.get_node_attributes(
+            self._score_graph, "vec_group_data")
+        if groups is None:
+            groups = tuple(sorted(next(iter(vec_data.values()))))
+            if len(groups) != 2:
+                raise ValueError(
+                    "Groups must be specified as a 2-tuple when the data "
+                    f"contains {len(groups)} groups"
+                )
+        groups = tuple(groups)
+        if groups == self._objectives_for:
+            return
+        scores = bum_scores(node_pvalues(vec_data, groups),
+                            fdr=self._bum_args["fdr"])
+        self._node_scores = scores
+        self.lso.set_objectives(scores)
+        if self._bum_args["size_calibration"]:
+            mean, sd = size_null(
+                self._score_graph, scores, self.lso.l_max(),
+                n_samples=self._bum_args["n_size_samples"],
+                # follows np.random.seed, as the seed selection does
+                seed=int(np.random.randint(2 ** 31)))
+            self.lso.set_size_null(mean, sd)
+        else:
+            self.lso.set_size_null([], [])
+        self._objectives_for = groups
+
+    @property
+    def node_scores(self) -> Dict[str, float]:
+        """BUM node scores of the last search ("bum" objective only)"""
+        return dict(self._node_scores)
+
+    def _set_seed(self, seed_size: int, seed_options: Set[str]):
+        # summed log-likelihood scores: noise nodes are all negative, so a
+        # search seeded in noise has no improving move towards a module;
+        # seed at a random positive-scoring node when there is one
+        positive = [n for n in seed_options
+                    if self._node_scores.get(n, 0.) > 0]
+        if not positive:
+            return super()._set_seed(seed_size, seed_options)
+        self.lso.set_seed(positive[np.random.randint(len(positive))],
+                          seed_size)
 
     def plot_subnetwork(
         self, network: nx.DiGraph = None, subplot_args: dict = None, **kwargs

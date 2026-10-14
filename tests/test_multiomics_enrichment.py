@@ -51,8 +51,7 @@ def test_microbiome_enrichment():
         base_path / "test_data/microbiome_data.csv", index_col=0)
 
     # compute models per reaction
-    residuals = compute_reaction_estimates(
-        graph, metabolite_data, sample_groups)
+    residuals = compute_reaction_estimates(graph, metabolite_data)
     add_reaction_estimates(graph, sample_groups, residuals)
 
     corrs, pvals = compute_multiomics_associations(
@@ -106,8 +105,7 @@ def test_gene_enrichment():
     gene_data.columns = [f"G{i + 1}" for i in range(gene_data.shape[1])]
 
     # compute models per reaction
-    residuals = compute_reaction_estimates(
-        graph, metabolite_data, sample_groups)
+    residuals = compute_reaction_estimates(graph, metabolite_data)
     add_reaction_estimates(graph, sample_groups, residuals)
 
     corrs, pvals = compute_multiomics_associations(

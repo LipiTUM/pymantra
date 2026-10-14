@@ -25,7 +25,7 @@ plt.show()
 plt.close(fig)
 
 # compute reaction estimates
-residuals = compute_reaction_estimates(graph, metabolite_data, sample_groups)
+residuals = compute_reaction_estimates(graph, metabolite_data)
 # plot the residuals per group as violins
 residual_violinplot(
     residuals, sample_groups, palette=colors, plot_significant_features=False)

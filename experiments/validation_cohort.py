@@ -1,13 +1,16 @@
-import pathlib
 import json
+import pathlib
 import pickle
-import pandas as pd
-import matplotlib.pyplot as plt
-from sklearn.ensemble import RandomForestClassifier
 
+import matplotlib.pyplot as plt
+import pandas as pd
+from sklearn.ensemble import RandomForestClassifier
 from utils import (
-    generate_search_space, optimize_hyperparams, plot_gp_optimization,
-    plot_evaluation, _combined_estimates
+    _combined_estimates,
+    generate_search_space,
+    optimize_hyperparams,
+    plot_evaluation,
+    plot_gp_optimization,
 )
 
 
@@ -21,8 +24,7 @@ data_path = pathlib.Path(__file__).parent / "MetabolomeMicrobiome"
 fig_path = pathlib.Path(__file__).parent / "Figures"
 suppl_path = pathlib.Path(__file__).parent / "Supplement"
 
-enrichment_subgraph = json.load(
-    open(data_path / "enrichment_results.json", "r"))
+enrichment_subgraph = json.load(open(data_path / "enrichment_results.json", "r"))
 graph = pickle.load(open(data_path / "metabolomics_network.pickle", "rb"))
 
 met_data = pd.read_csv(data_path / "metabolite_data.csv", index_col=0)
@@ -33,15 +35,19 @@ int_groups = pd.Series(
 met_data = met_data.loc[:, sample_groups.index]
 
 validation_met_data = pd.read_csv(
-    data_path / "validation_metabolite_data.csv", index_col=0)
+    data_path / "validation_metabolite_data.csv", index_col=0
+)
 validation_groups = load_groups(data_path / "validation_groups.csv")
 validation_met_data = validation_met_data.loc[:, validation_groups.index]
 
 
 residuals = _combined_estimates(
-    graph, pd.concat([met_data, validation_met_data], axis=1).T,
-    pd.concat([sample_groups, validation_groups]), range(sample_groups.size),
-    "Control", recompute_non_passing=True
+    graph,
+    pd.concat([met_data, validation_met_data], axis=1).T,
+    pd.concat([sample_groups, validation_groups]),
+    range(sample_groups.size),
+    "Control",
+    recompute_non_passing=True,
 )
 discovery_data = residuals.loc[met_data.columns, :]
 validation_data = residuals.loc[validation_groups.index, :]
@@ -54,15 +60,18 @@ if not rf_optim_file.exists():
         (20, 150, "n_estimators"),
         (10, discovery_data.shape[0] / 2, "max_depth"),
         (["gini", "entropy"], "criterion"),
-        ([True, False], "oob_score")
+        ([True, False], "oob_score"),
     )
     rf_opt_params = optimize_hyperparams(
-        rf_search_space, RandomForestClassifier, discovery_data, int_groups,
-        "roc_auc", n_jobs=4
+        rf_search_space,
+        RandomForestClassifier,
+        discovery_data,
+        int_groups,
+        "roc_auc",
+        n_jobs=4,
     )
     print(f"Optimized AUC value {1 - rf_opt_params.fun}")
-    plot_gp_optimization(
-        rf_opt_params, data_path / "RFOptimizationResults.pdf")
+    plot_gp_optimization(rf_opt_params, data_path / "RFOptimizationResults.pdf")
 
     pickle.dump(rf_opt_params.x, open(rf_optim_file, "wb"))
 
@@ -70,8 +79,7 @@ if not rf_optim_file.exists():
 # total model
 # train classifier with optimal parameters from CV on entire discovery cohort
 # NOTE: we decided to *NOT* use the optimized version => remove
-rf_opt_settings = pickle.load(
-    open(data_path / "rf_optim_params.pickle", "rb"))
+rf_opt_settings = pickle.load(open(data_path / "rf_optim_params.pickle", "rb"))
 total_model = RandomForestClassifier(random_state=123)
 total_model.fit(discovery_data, sample_groups)
 
@@ -81,8 +89,13 @@ met_model.fit(met_data.T, sample_groups)
 # roc => main figure
 fig, ax = plt.subplots(figsize=(12, 12))
 plot_evaluation(
-    total_model, validation_data, validation_groups, ax,
-    "Validation Cohort", type_="PR", linewidth=3
+    total_model,
+    validation_data,
+    validation_groups,
+    ax,
+    "Validation Cohort",
+    type_="PR",
+    linewidth=3,
 )
 plt.tight_layout()
 fig.savefig(fig_path / "validation_model.pdf")
@@ -92,21 +105,31 @@ plt.close(fig)
 fig, axes = plt.subplots(figsize=(24, 12), ncols=2)
 
 plot_evaluation(
-    total_model, validation_data, validation_groups, axes[0],
-    "RandomForest with mantra"
+    total_model, validation_data, validation_groups, axes[0], "RandomForest with mantra"
 )
 plot_evaluation(
-    met_model, validation_met_data.T, validation_groups, axes[0],
-    "RandomForest with metabolite data"
+    met_model,
+    validation_met_data.T,
+    validation_groups,
+    axes[0],
+    "RandomForest with metabolite data",
 )
 
 plot_evaluation(
-    total_model, validation_data, validation_groups, axes[1],
-    "RandomForest with mantra", type_="PR"
+    total_model,
+    validation_data,
+    validation_groups,
+    axes[1],
+    "RandomForest with mantra",
+    type_="PR",
 )
 plot_evaluation(
-    met_model, validation_met_data.T, validation_groups, axes[1],
-    "RandomForest with metabolite data", type_="PR"
+    met_model,
+    validation_met_data.T,
+    validation_groups,
+    axes[1],
+    "RandomForest with metabolite data",
+    type_="PR",
 )
 
 plt.tight_layout()

@@ -18,13 +18,43 @@ except KeyError:
 BASE_FLAGS = ["-Os", "-std=c++17"]
 
 
+def _is_apple_clang(cxx):
+    # Apple Clang rejects bare "-fopenmp" (needs "-Xpreprocessor -fopenmp" +
+    # "-lomp"), while a real LLVM clang (e.g. from "brew install llvm")
+    # accepts "-fopenmp" directly. Distinguish by banner rather than by
+    # path, since CXX may just be the PATH-resolved name "c++"/"clang++".
+    try:
+        out = subprocess.check_output(
+            [cxx, "--version"], stderr=subprocess.STDOUT
+        ).decode()
+    except (OSError, subprocess.CalledProcessError):
+        return True
+    return "Apple clang" in out
+
+
 if sys.platform == "darwin":
     osys = "mac"
-    OMP_LINKER = ["-fopenmp", "-lomp"]
-    if compiler in {"gcc", "g++"}:
+    # old vendored boost headers use std::unary_function/binary_function,
+    # which recent libc++ dropped; this restores the deprecated shims.
+    BASE_FLAGS = BASE_FLAGS + [
+        "-D_LIBCPP_ENABLE_CXX17_REMOVED_UNARY_BINARY_FUNCTION"
+    ]
+    if _is_apple_clang(compiler):
         OMP_FLAGS = ["-Xpreprocessor", "-fopenmp"]
+        OMP_LINKER = ["-lomp"]
     else:
-        OMP_FLAGS = ["-Xpreprocessor", "-fopenmp"]
+        OMP_FLAGS = ["-fopenmp"]
+        OMP_LINKER = ["-fopenmp", "-lomp"]
+    # Apple Clang doesn't search Homebrew's prefix by default, so a
+    # brew-installed libomp is otherwise invisible to it ("omp.h not found").
+    try:
+        libomp_prefix = subprocess.check_output(
+            ["brew", "--prefix", "libomp"], stderr=subprocess.DEVNULL
+        ).decode().strip()
+        OMP_FLAGS = OMP_FLAGS + ["-I" + os.path.join(libomp_prefix, "include")]
+        OMP_LINKER = OMP_LINKER + ["-L" + os.path.join(libomp_prefix, "lib")]
+    except (OSError, subprocess.CalledProcessError):
+        pass
 elif "win" in sys.platform or sys.platform == "msys":
     osys = "windows"
     # TODO: change once openmp is supported for windows

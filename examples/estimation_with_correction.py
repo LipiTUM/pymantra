@@ -19,7 +19,6 @@ confounders = pd.DataFrame(
 
 # compute and add reaction estimates with confounding factors
 residuals = compute_reaction_estimates(
-    graph, metabolite_data, sample_groups, covariates=confounders,
-    random_effects=[""]
+    graph, metabolite_data, covariates=confounders, random_effects=[""]
 )
 add_reaction_estimates(graph, sample_groups, residuals)

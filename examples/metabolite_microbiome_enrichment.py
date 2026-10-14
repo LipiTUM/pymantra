@@ -15,7 +15,7 @@ metabolite_data, microbiome_data, sample_groups, graph = \
 
 
 # compute and add reaction estimates
-residuals = compute_reaction_estimates(graph, metabolite_data, sample_groups)
+residuals = compute_reaction_estimates(graph, metabolite_data)
 add_reaction_estimates(graph, sample_groups, residuals)
 
 # compute and add microbiome-reaction associations

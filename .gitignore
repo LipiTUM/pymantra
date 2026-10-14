@@ -56,3 +56,19 @@ coverage/
 .env
 
 *.db
+
+# results & data
+*.pdf
+*.log
+*.csv
+*.xlsx
+*.json
+*.pickle
+*.tex
+*.txt
+
+# macOS
+.DS_Store
+
+# manuscript folder
+writing/

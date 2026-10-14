@@ -118,6 +118,13 @@ void LocalSearch::construct_params(
             this-> precompute = precomputed_objectives;
             this->multi_omics = false;
             break;
+        case 5:
+            // node objectives and size null tables are set from python
+            this->objective_function = summed_objectives;
+            this->precompute_objectives = false;
+            this->precompute = precomputed_objectives;
+            this->multi_omics = false;
+            break;
         default:
             throw InvalidObjectiveFunction(
                     "Only the following objective functions are allowed:\n"
@@ -209,6 +216,11 @@ unordered_set<size_t> LocalSearch::find_articulation_points(vertex_subgraph& ver
 }
 
 
+void LocalSearch::set_rng_seed(unsigned rng_seed) {
+    rng.seed(rng_seed);
+}
+
+
 void LocalSearch::set_seed(vertex_subgraph seed_) {
     seed = std::move(seed_);
 }
@@ -275,7 +287,7 @@ void LocalSearch::set_seed(size_t seed_size) {
     for (unsigned i = 0; i < boost::num_vertices(graph); ++i) {
         seeds[i] = i;
     }
-    std::shuffle(seeds.begin(), seeds.end(), std::mt19937(std::random_device()()));
+    std::shuffle(seeds.begin(), seeds.end(), rng);
 
     // TODO: choose the biggest connected component
     for (auto seed_ : seeds) {
@@ -300,12 +312,16 @@ void LocalSearch::set_seed_py(PyObject* seed_init) {
         PyObject *pyvertex = PyIter_Next(iter);
         while (pyvertex != nullptr) {
             vertex = PyLong_AsLong(pyvertex);
+            Py_DECREF(pyvertex);
             if (PyErr_Occurred()) {
                 PyErr_Clear();
+                Py_DECREF(iter);
                 throw PyObjectType("All objects in the seed must be python integers");
             }
             seed_.insert(vertex);
+            pyvertex = PyIter_Next(iter);
         }
+        Py_DECREF(iter);
     } else {
         throw PyObjectType("`seed_init` must a list or a set");
     }
@@ -320,7 +336,6 @@ void LocalSearch::set_seed_py(const string& seed_init, size_t seed_size) {
     //     throw PyObjectType("seed_init must be a python string in utf-8 encoding");
     // }
     // we initialize a seed in case the given seed is not found in the graph
-    static std::mt19937 rng { std::random_device{}() };
     boost::graph_traits<Graph>::vertex_descriptor seed_ = boost::random_vertex(graph, rng);
     vertex_index_t seed_idx = graph[seed_].index;
     for (auto vertex : boost::make_iterator_range(boost::vertices(graph))) {
@@ -332,6 +347,16 @@ void LocalSearch::set_seed_py(const string& seed_init, size_t seed_size) {
     }
     // we initialize every node with an index property => warning can be ignored
     seed = random_walk_subgraph(seed_idx, seed_size);
+    // the walk can dead-end (-> solution < l_min): retry from random
+    // start nodes, keeping the short seed if none of size l_min exists
+    if (seed.size() < l_min) {
+        vertex_subgraph short_seed = seed;
+        try {
+            set_seed(l_min);
+        } catch (const std::runtime_error&) {
+            seed = short_seed;
+        }
+    }
 }
 
 
@@ -389,10 +414,8 @@ void LocalSearch::simulated_annealing(
                 test_value = 0.;
 
             // draw at random from a uniform distribution over [0, 1)
-            std::random_device rd;
-            std::mt19937 gen(rd());
             std::uniform_real_distribution<double> dist(0., 1.);
-            double rand_val = dist(gen);
+            double rand_val = dist(rng);
 
             if (test_value < rand_val) {
                 // TODO: why does overriding not work properly here?
@@ -539,13 +562,15 @@ bool LocalSearch::score_substitutions(
 
 BestAction LocalSearch::find_best_action(vector<string>& groups, BestAction &curr_solution,
                                          int n_iter, double t) {
+    // any scored move must win, also for objectives that can be negative
+    const double lowest = -numeric_limits<double>::infinity();
     BestAction best_solution;
     if (n_iter == 0)
         best_solution = BestAction(
-            0, Action::initial_seed, curr_solution.n_reactions);
+            lowest, Action::initial_seed, curr_solution.n_reactions);
     else
         best_solution = BestAction(
-            0, Action::no_move, curr_solution.n_reactions);
+            lowest, Action::no_move, curr_solution.n_reactions);
 
     unordered_set<size_t> neighbours = one_hop_neighbours(curr_solution.solution);
     bool moved = false;
@@ -751,7 +776,8 @@ BestAction LocalSearch::find_best_action(vector<string>& groups, BestAction &cur
                 insertions, deletions, substitutions, action_greater);
 
         // collecting best action information
-        BestAction best_solution(-1., Action::no_move, curr_solution.n_reactions);
+        BestAction best_solution(
+            -numeric_limits<double>::infinity(), Action::no_move, curr_solution.n_reactions);
 
         bool moved = false;
         unsigned i;
@@ -977,6 +1003,38 @@ void LocalSearch::precompute_objectives_py(vector<string>& groups) {
     precompute(groups, graph);
 }
 
+
+void LocalSearch::set_objectives_py(PyObject* objectives) {
+    if (!PyDict_Check(objectives))
+        throw IncorrectPyObjectElementType("'objectives' must be a python dictionary");
+    unordered_map<string, size_t> index;
+    Graph::vertex_iterator vertex, v_end;
+    for (tie(vertex, v_end) = boost::vertices(graph); vertex != v_end; ++vertex)
+        index[graph[*vertex].name] = *vertex;
+    PyObject *key, *value;
+    Py_ssize_t pos = 0;
+    while (PyDict_Next(objectives, &pos, &key, &value)) {
+        string name = pystring_to_string(key);
+        auto it = index.find(name);
+        if (it == index.end())
+            throw std::invalid_argument(
+                str(format("Node '%1%' with an objective is not in the graph") % name));
+        double objective = PyFloat_AsDouble(value);
+        if (PyErr_Occurred())
+            throw std::invalid_argument(
+                str(format("Objective of node '%1%' is not a number") % name));
+        graph[it->second].objective = objective;
+    }
+}
+
+
+void LocalSearch::set_size_null(vector<double> &mean, vector<double> &sd) {
+    if (mean.size() != sd.size())
+        throw std::invalid_argument("'mean' and 'sd' must have the same length");
+    graph[boost::graph_bundle].size_mean = mean;
+    graph[boost::graph_bundle].size_sd = sd;
+}
+
 PyObject *LocalSearch::get_objective_values() {
     if (precompute_objectives && objectives_computed[0].empty() && objectives_computed[1].empty()) {
         throw std::invalid_argument(
@@ -1010,7 +1068,8 @@ PyObject *LocalSearch::get_objective_values() {
         }
         PyDict_SetItem(objectives, PyUnicode_FromString("edges"), edges);
     }
-    else if (this->objective_function != reaction_dysregulation) {
+    else if (this->objective_function != reaction_dysregulation &&
+             this->objective_function != summed_objectives) {
         throw std::runtime_error("Currently only single-omics and metabolome-microbiome analyses are supported");
     }
     return objectives;

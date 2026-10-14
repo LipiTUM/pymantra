@@ -26,6 +26,9 @@ from .enrichment_functions import (
 from .exceptions import (
     NodeTypeError
 )
+from .significance import (
+    module_significance, degree_preserving_rewiring
+)
 
 
 __all__ = [
@@ -46,5 +49,7 @@ __all__ = [
     "add_microbiome_associations",
     "add_gene_associations",
     "NodeTypeError",
+    "module_significance",
+    "degree_preserving_rewiring",
     "multi_threading"
 ]

@@ -20,7 +20,13 @@ cdef extern from "LocalSearch.hpp":
         #
         void set_seed_py(list) except +
         #
+        void set_rng_seed(unsigned) except +
+        #
         void precompute_objectives_py(vector[string]&) except +
+        #
+        void set_objectives_py(dict) except +
+        #
+        void set_size_null(vector[double]&, vector[double]&) except +
 
         bool get_converged() except +
         double get_best_score() except +

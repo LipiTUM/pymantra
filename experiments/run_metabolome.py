@@ -90,8 +90,8 @@ if os.path.exists(res_file):
     residuals = pd.read_csv(res_file, index_col=0)
 else:
     residuals = compute_reaction_estimates(
-        graph, metabolite_data.T, sample_groups, control_group="Control",
-        verbose=True, recompute_non_passing=True
+        graph, metabolite_data.T, sample_groups, statistic="expl_var",
+        control_group="Control", verbose=True, recompute_non_passing=True
     )
     residuals.to_csv(res_file)
 

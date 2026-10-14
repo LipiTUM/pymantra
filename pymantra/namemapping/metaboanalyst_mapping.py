@@ -1,18 +1,13 @@
 import json
-import requests
+
 import pandas as pd
+import requests
+
+MA_URL = "https://rest.xialab.ca/api/mapcompounds"
+HEADERS = {"Content-Type": "application/json", "cache-control": "no-cache"}
 
 
-MA_URL = "http://api.xialab.ca/mapcompounds"
-HEADERS = {
-    "Content-Type": "application/json",
-    "cache-control": "no-cache"
-}
-
-
-def metaboanalyst_name_mapping(
-    metabolites, source_type: str = "name"
-) -> pd.DataFrame:
+def metaboanalyst_name_mapping(metabolites, source_type: str = "name") -> pd.DataFrame:
     """Convert a metabolite name or database ID to other IDs
 
     Convert between different metabolite naming conventions and database ID
@@ -40,14 +35,16 @@ def metaboanalyst_name_mapping(
         DataFrame where the indices are the strings given in `metabolites` and
         the columns are different identifier types
     """
-    dstr = "{\n\t\"queryList\": \"" \
-           f"{';'.join(metabolites)}\",\n\t\"inputType\": " \
-           f"\"{source_type}\"\n}}"
+    dstr = (
+        '{\n\t"queryList": "'
+        f'{";".join(metabolites)}",\n\t"inputType": '
+        f'"{source_type}"\n}}'
+    )
     ma_query = requests.request(
-        "POST", MA_URL, data=dstr.encode("utf-8"), headers=HEADERS)
+        "POST", MA_URL, data=dstr.encode("utf-8"), headers=HEADERS
+    )
     if not ma_query.ok:
-        raise ValueError(
-            f"Unexpected error in metaboanalyst query: {ma_query.reason}")
+        raise ValueError(f"Unexpected error in metaboanalyst query: {ma_query.reason}")
     ma_mapping = pd.DataFrame.from_dict(json.loads(ma_query.text))
     ma_mapping.index = metabolites
     return ma_mapping

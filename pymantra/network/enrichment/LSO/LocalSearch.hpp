@@ -6,6 +6,7 @@
 
 
 #include <functional>
+#include <random>
 #include <list>
 #include <utility>
 #include <vector>
@@ -38,6 +39,7 @@ public:
     vector<vertex_subgraph> solutions;
     vector<Action> action_progression;
     vertex_subgraph seed{};
+    std::mt19937 rng{std::random_device{}()};
 
     bool precompute_objectives{};
     objective_precompute precompute{};
@@ -159,6 +161,12 @@ public:
     void run_local_search(vector<string> &groups, int n_threads = 1);
 
     /**
+     * Seed the random number generator used for seed generation and
+     * simulated annealing
+     */
+    void set_rng_seed(unsigned rng_seed);
+
+    /**
      * Set the initial local search optimization seed
      */
     void set_seed(vertex_subgraph seed_);
@@ -203,6 +211,22 @@ public:
     void set_lp_norm(float p);
 
     void precompute_objectives_py(vector<string>& groups);
+
+    /**
+     * Set node objectives from python (objective functions 4 and 5)
+     *
+     * @param objectives python dictionary node name -> objective
+     */
+    void set_objectives_py(PyObject* objectives);
+
+    /**
+     * Set the size null tables for the size-calibrated summed objective
+     * (objective function 5). Empty vectors switch calibration off.
+     *
+     * @param mean null mean of the summed objective per subgraph size
+     * @param sd null standard deviation per subgraph size
+     */
+    void set_size_null(vector<double> &mean, vector<double> &sd);
     PyObject *get_objective_values();
 
     /**

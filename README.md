@@ -174,19 +174,33 @@ affected.
 On macOS installation can be done on different ways, e.g. through MacPorts or
 homebrew (recommended - `brew install libomp`).
 
-Once the c++ dependencies are installed, the package installation can be
-invoked by calling `pip install`
+macOS ships Apple Clang by default, which needs `-Xpreprocessor -fopenmp`
+instead of a plain `-fopenmp` — `setup.py` detects this automatically. If you
+hit C++ compile errors with the default toolchain (e.g. an old vendored boost
+header vs. a very new libc++), you can instead build with a Homebrew LLVM
+toolchain, which also compiles fine against a Homebrew-installed boost:
 ```shell
-pip install .
+brew install llvm boost libomp
+export CXX="$(brew --prefix llvm)/bin/clang++"
+export CC="$(brew --prefix llvm)/bin/clang"
+```
+
+Once the c++ dependencies are installed, the package can be installed from
+source using [`uv`](https://docs.astral.sh/uv/) (Python 3.12 is used for
+development; installs from PyPI remain pip-installable for any supported
+Python version)
+```shell
+uv sync --extra dev
+uv run python setup.py build_ext --inplace
 ```
 
 To verify installation run the unit tests
 ```shell
-python -m pytest
+uv run pytest
 ```
 
 Similar to the regular `pip` installation you can also install the optional
-dependencies.
+dependencies, e.g. `uv sync --extra experiments`.
 
 ## Database
 

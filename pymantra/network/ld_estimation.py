@@ -3,21 +3,25 @@ General options for improvement:
 * different linear models (incl. regularized ones)
 * different ways of correcting
 """
+
 import sys
 import warnings
+from multiprocessing import Manager, Process
+from typing import Callable, Dict, List, NamedTuple, Tuple, Union
+
+import networkx as nx
 import numpy as np
 import pandas as pd
-import networkx as nx
-from tqdm import tqdm
-from scipy.stats import f
-from typing import Tuple, Dict, List, NamedTuple, Union, Callable
+from scipy.stats import f, kstest, mannwhitneyu, norm, ttest_ind
 from sklearn.base import RegressorMixin
-from sklearn.preprocessing import StandardScaler
+
 # TODO: allow for ridge, lasso and/or elastic net?
 from sklearn.linear_model import LinearRegression
 from sklearn.metrics import r2_score
-from scipy.stats import ttest_ind, wilcoxon, kstest, norm
-from multiprocessing import Process, Manager
+from sklearn.model_selection import KFold, cross_val_predict
+from sklearn.preprocessing import StandardScaler
+from tqdm import tqdm
+
 with warnings.catch_warnings() as w:
     warnings.simplefilter("ignore")
     # outdated is a little annoying here
@@ -62,6 +66,7 @@ class LinearModel(NamedTuple):
         this would be "residuals", "normed_residuals" or
         "explained_variance"
     """
+
     substrates: list
     products: list
 
@@ -94,11 +99,13 @@ def _r_square(X, Y, y_hat):
     return (var_mean - var_fit) / var_mean
 
 
-def _test_explained_variances(var_ctr, var_case, alpha=.05):
+def _test_explained_variances(var_ctr, var_case, alpha=0.05):
     if var_ctr.ndim == 2 and var_ctr.shape[1] > 1:
         # multivariate case
-        is_normal = multivariate_normality(var_ctr, alpha).normal and \
-                        multivariate_normality(var_case, alpha).normal
+        is_normal = (
+            multivariate_normality(var_ctr, alpha).normal
+            and multivariate_normality(var_case, alpha).normal
+        )
         if is_normal:
             return multivariate_ttest(var_ctr, var_case)["p-val"]
         else:
@@ -115,31 +122,33 @@ def _test_explained_variances(var_ctr, var_case, alpha=.05):
     # univariate case
     ctr_normal = kstest(var_ctr, norm.cdf).pvalue
     case_normal = kstest(var_case, norm.cdf).pvalue
-    if ctr_normal and case_normal:
+    if ctr_normal > alpha and case_normal > alpha:
         return ttest_ind(var_ctr, var_case, nan_policy="omit")[1]
     else:
-        return wilcoxon(var_ctr, var_case, nan_policy="omit"[1])
+        return mannwhitneyu(var_ctr, var_case, nan_policy="omit").pvalue
 
 
 def _fstats(
-    X, Y, y_hat, as_probability: bool = True,
-    ssd_simple: np.ndarray = None, p_simple: int = None,
-    norm_multiple: bool = False
+    X,
+    Y,
+    y_hat,
+    as_probability: bool = True,
+    ssd_simple: np.ndarray = None,
+    p_simple: int = None,
+    norm_multiple: bool = False,
 ):
     if ssd_simple is None:
         if norm_multiple:
             dist = np.linalg.norm(Y - np.mean(Y, axis=0), axis=1)
-            ssd_simple = np.sum(dist ** 2, axis=0)
+            ssd_simple = np.sum(dist**2, axis=0)
         else:
             ssd_simple = np.sum((Y - np.mean(Y, axis=0)) ** 2, axis=0)
         p_simple = 1
     elif p_simple is None:
-        raise ValueError(
-            "'p_simple' must be given, when 'ssd_simple' is given."
-        )
+        raise ValueError("'p_simple' must be given, when 'ssd_simple' is given.")
     if norm_multiple:
         dist = np.linalg.norm(Y - y_hat, axis=1)
-        ssd_fit = np.sum(dist ** 2, axis=0)
+        ssd_fit = np.sum(dist**2, axis=0)
     else:
         ssd_fit = np.sum((Y - y_hat) ** 2, axis=0)
     df1 = X.shape[1] - p_simple
@@ -154,31 +163,35 @@ def _fstats(
 def _cooks_distance(y, yhat, X, p: [int, str] = 2):
     # for details on cooks' distance see
     # https://en.wikipedia.org/wiki/Cook%27s_distance
+    # the models are fitted with an intercept, so it counts for the leverage
+    # and the degrees of freedom
+    X = np.column_stack((np.ones(X.shape[0]), X))
     leverage_mat = X * np.linalg.pinv(X).T
     leverage = leverage_mat.sum(axis=1)
 
     # NOTE: rank used instead of number of variables
-    df = X.shape[0] - np.linalg.matrix_rank(X)
-    res = _normed_residuals(y, yhat, p)
+    n_params = np.linalg.matrix_rank(X)
+    df = X.shape[0] - n_params
+    res = _normed_residuals(yhat, y, p)
     # square root of MSE
     # NOTE: we use the p-norm here to get one distance per sample
     me = np.sqrt(res.dot(res) / df)
     # final distance calculation
     res_norm = res / (me * np.sqrt(1 - leverage))
-    dist = (res_norm ** 2 / X.shape[1]) * (leverage / (1 - leverage))
+    dist = (res_norm**2 / n_params) * (leverage / (1 - leverage))
 
-    return dist, df
+    return dist, n_params, df
 
 
-def _normed_residuals(y, y_hat, p=2, *args, **kwargs):
+def _normed_residuals(y_hat, y, p=2, *args, **kwargs):
     """Compute the p-norm for each residual
 
     Parameters
     ----------
-    y: np.ndarray
-        True labels/target variables
     y_hat: np.ndarray
         Predicted labels/target variables
+    y: np.ndarray
+        True labels/target variables
     p: Union[int, float, np.inf]
         p-norm to use
     args
@@ -194,21 +207,24 @@ def _normed_residuals(y, y_hat, p=2, *args, **kwargs):
     if y.ndim > 1:
         return np.linalg.norm(y_hat - y, ord=p, axis=1) / y.shape[1]
     else:
-        return y_hat - y
+        return y - y_hat
 
 
-def _explained_variance(y, y_hat, *args, **kwargs):
+def _explained_variance(y_hat, y, *args, **kwargs):
     """Compute the explained variance per samples
 
     The explained variance is computed as the ratio of the residual sum of
-    squares and the total sum of squares.
+    squares and the total sum of squares. The total sum of squares is taken
+    from the predictions, so the argument order matters: all callers must
+    pass (predicted, observed), otherwise control and case summaries differ
+    under the null.
 
     Parameters
     ----------
-    y: np.ndarray
-        True labels/target variables
     y_hat: np.ndarray
         Predicted labels/target variables
+    y: np.ndarray
+        True labels/target variables
     args
         Just provided for compatibility with other function signatures
     kwargs
@@ -222,7 +238,7 @@ def _explained_variance(y, y_hat, *args, **kwargs):
     # residual sum of squares
     res_ss = ((y - y_hat) ** 2).sum(axis=1)
     # total sum of squares
-    total_ss = ((y - y.mean(axis=0)) ** 2).sum(axis=1)
+    total_ss = ((y_hat - y_hat.mean(axis=0)) ** 2).sum(axis=1)
     # explained variance as ratio between residual and total sum of squares
     expl_var = 1 - (res_ss / (total_ss + 1e-4))
     # preventing negative values since res / total is in (-inf, 1]
@@ -231,13 +247,23 @@ def _explained_variance(y, y_hat, *args, **kwargs):
 
 
 def _compute_model(
-    X: np.ndarray, Y: np.ndarray, residual_summary: Callable,
+    X: np.ndarray,
+    Y: np.ndarray,
+    residual_summary: Callable,
     model: RegressorMixin = None,
-    substrates: list = None, products: list = None,
-    p_tresh: float = 0.05, p: int = 2, simple_model: RegressorMixin = None,
-    simple_data: np.ndarray = None, norm_multiple: bool = False,
-    outlier_threshold: float = None, r2_threshold: float = .5,
-    r2_warning: Callable = lambda: None, model_class=LinearRegression, **kwargs
+    substrates: list = None,
+    products: list = None,
+    p_tresh: float = 0.05,
+    p: int = 2,
+    simple_model: RegressorMixin = None,
+    simple_data: np.ndarray = None,
+    norm_multiple: bool = False,
+    outlier_threshold: float = None,
+    r2_threshold: float = 0.5,
+    r2_warning: Callable = lambda: None,
+    model_class=LinearRegression,
+    cross_fit: int = None,
+    **kwargs,
 ) -> Union[LinearModel, None]:
     r"""
 
@@ -285,6 +311,13 @@ def _compute_model(
         discarded. If all models should be taken set to None.
     r2_warning: Callable, optional
         Function to raise a warning when the r2-threshold is not passed
+    cross_fit : int, optional
+        If given, the residuals of the fitted samples are computed
+        out-of-fold with `cross_fit`-fold cross-validation, and as
+        `residual_summary(prediction, Y)`, i.e. the same way as for samples
+        the model is not fitted on. Capped at the number of samples
+        (leave-one-out). Model, filtering and statistics are unchanged. If
+        None (default), residuals are in-sample.
     kwargs
         Optional keyword arguments for
         :py:class:`sklearn.linear_model.LinearRegression`
@@ -304,13 +337,14 @@ def _compute_model(
     y_hat = model.predict(X)
     # cook's distance for outlier detection
     if isinstance(outlier_threshold, bool) and not outlier_threshold:
+        outliers = np.zeros(X.shape[0], dtype=bool)
         has_outliers = False
     else:
-        cook_dist, df = _cooks_distance(Y, y_hat, X, p)
+        cook_dist, n_params, df = _cooks_distance(Y, y_hat, X, p)
         if outlier_threshold is None:
             # TODO: what's the better threshold here?
             # outlier_threshold = 4 / X.shape[0]
-            outlier_threshold = f.sf(cook_dist, X.shape[1], df)
+            outlier_threshold = f.median(n_params, df)
         outliers = cook_dist > outlier_threshold
         has_outliers = np.any(outliers)
     if has_outliers:
@@ -339,47 +373,76 @@ def _compute_model(
             p_simple = simple_model.coef_.size
         else:
             p_simple = simple_model.coef_.shape[1]
-        fstats, pvals = _fstats(xn, yn, y_hat, as_probability=True,
-                                ssd_simple=ssd_simple,
-                                p_simple=p_simple,
-                                norm_multiple=norm_multiple)
+        fstats, pvals = _fstats(
+            xn,
+            yn,
+            y_hat,
+            as_probability=True,
+            ssd_simple=ssd_simple,
+            p_simple=p_simple,
+            norm_multiple=norm_multiple,
+        )
         active = np.all(pvals < p_tresh)
     else:
-        fstats, pvals = _fstats(xn, yn, y_hat, as_probability=True,
-                                norm_multiple=norm_multiple)
+        fstats, pvals = _fstats(
+            xn, yn, y_hat, as_probability=True, norm_multiple=norm_multiple
+        )
         active = np.all(pvals < p_tresh)
     # TODO: additional test: hotelling
     # normed residuals normalized by the number of features
-    res = np.zeros(X.shape[0])
-    res[~outliers] = residual_summary(yn, y_hat, p=p)
-    res[outliers] = np.nan
+    # outliers are excluded from the fit only and summarised like any other
+    # sample (cases are never flagged, so dropping them here would make the
+    # groups differ); one call over all samples keeps the TSS centring equal
+    pred = model.predict(X)
+    if cross_fit:
+        # in-sample residuals of the fitted samples are systematically
+        # smaller than those of unseen samples, which inflates group tests
+        # ponytail: fixed fold seed, expose it if fold variability matters
+        y_oof = cross_val_predict(
+            model_class(**kwargs), xn, yn,
+            # more folds than samples = leave-one-out
+            cv=KFold(min(cross_fit, len(yn)), shuffle=True, random_state=0)
+        )
+        pred[~outliers] = y_oof
+    res = residual_summary(pred, Y, p=p)
 
     return LinearModel(
-        substrates, products, res, model, nll, _r_square(xn, yn, y_hat),
-        fstats, pvals, active, list(np.where(outliers)[0])
+        substrates,
+        products,
+        res,
+        model,
+        nll,
+        _r_square(xn, yn, y_hat),
+        fstats,
+        pvals,
+        active,
+        list(np.where(outliers)[0]),
     )
 
 
 def _ld_models(
     reaction_nodes: Dict[str, Tuple[List[str], List[str]]],
-    data: pd.DataFrame, residual_summary: Callable,
-    case_data: pd.DataFrame = None, n_threads: int = 1,
+    data: pd.DataFrame,
+    residual_summary: Callable,
+    case_data: pd.DataFrame = None,
+    n_threads: int = 1,
     r2_warning: Callable = lambda x: lambda y: None,
-    recompute_non_passing: bool = False, **kwargs
+    recompute_non_passing: bool = False,
+    **kwargs,
 ) -> Tuple[Dict[str, LinearModel], Dict[str, np.ndarray]]:
     if case_data is not None:
-        def _model(
-            sub_data, prod_data, reac, subs, prods, model_dict, res, inv=False
-        ):
+
+        def _model(sub_data, prod_data, reac, subs, prods, model_dict, res, inv=False):
             if len(subs) == len(prods) and np.all(np.isin(subs, prods)):
                 return
             lm = _compute_model(
-                sub_data, prod_data,
+                sub_data,
+                prod_data,
                 residual_summary,
                 substrates=subs,
                 products=prods,
                 r2_warning=r2_warning(reac),
-                **kwargs
+                **kwargs,
             )
             if not lm:
                 if not recompute_non_passing or inv:
@@ -387,31 +450,48 @@ def _ld_models(
                 return _model(
                     case_data.loc[:, subs].values,
                     case_data.loc[:, prods].values,
-                    reac, subs, prods, model_dict, res, True
+                    reac,
+                    subs,
+                    prods,
+                    model_dict,
+                    res,
+                    True,
                 )
             use_data = data if inv else case_data
-            model_dict[reac] = lm
             case_subs = use_data.loc[:, subs].values
             # NOTE: the RegressorMixin base class **always** implements a
             #       `predict` method
             case_pred = lm.model.predict(case_subs)
             normed_res = residual_summary(
-                case_pred, use_data.loc[:, prods], p=kwargs.get("p", 2))
+                case_pred, use_data.loc[:, prods], p=kwargs.get("p", 2)
+            )
+            if inv:
+                # model fitted on case data: swap so that `model_fit` holds
+                # the control and `res` the case residuals, as downstream
+                # code (`per_sample_ld_estimation`) labels them that way
+                lm, normed_res = (
+                    lm._replace(model_fit=np.asarray(normed_res)),
+                    lm.model_fit,
+                )
+            model_dict[reac] = lm
             res[reac] = normed_res
     else:
+
         def _model(sub_data, prod_data, reac, subs, prods, model_dict, _):
             if len(subs) == len(prods) and np.all(np.isin(subs, prods)):
                 return
             model = _compute_model(
-                sub_data, prod_data,
+                sub_data,
+                prod_data,
                 residual_summary,
                 substrates=subs,
                 products=prods,
                 r2_warning=r2_warning(reac),
-                **kwargs
+                **kwargs,
             )
             if model:
                 model_dict[reac] = model
+
     if n_threads == 1:
         models = {}
         residuals = {}
@@ -419,8 +499,11 @@ def _ld_models(
             _model(
                 data.loc[:, substrates].values,
                 data.loc[:, products].values,
-                reaction, substrates,
-                products, models, residuals
+                reaction,
+                substrates,
+                products,
+                models,
+                residuals,
             )
     else:
         # FIXME: setting thread number correctly
@@ -433,25 +516,36 @@ def _ld_models(
         for reaction, (substrates, products) in reaction_nodes.items():
             substrate_data = data.loc[:, substrates]
             product_data = data.loc[:, products]
-            jobs.append(Process(
-                target=_model,
-                args=(substrate_data, product_data, reaction, substrates,
-                      products, models, residuals)
-            ))
+            jobs.append(
+                Process(
+                    target=_model,
+                    args=(
+                        substrate_data,
+                        product_data,
+                        reaction,
+                        substrates,
+                        products,
+                        models,
+                        residuals,
+                    ),
+                )
+            )
         _ = []
         # FIXME: correct join operation
     return models, residuals
 
 
 def _neighbour_models(
-    graph: nx.DiGraph, initial_models: Dict[str, LinearModel],
-    metabolome_data: pd.DataFrame, **kwargs
+    graph: nx.DiGraph,
+    initial_models: Dict[str, LinearModel],
+    metabolome_data: pd.DataFrame,
+    **kwargs,
 ) -> Dict[str, LinearModel]:
     # extract reaction-reaction connection
     reaction_graph = reaction_graph_extraction(graph, include_attributes=False)
     # turn into adjacency list
     adjacency_list = {}
-    for (src, tgt) in reaction_graph:
+    for src, tgt in reaction_graph:
         adjacency_list.setdefault(src, set()).add(tgt)
         adjacency_list.setdefault(tgt, set()).add(src)
     neighbour_models = {}
@@ -490,27 +584,37 @@ def _neighbour_models(
 
             sub_data = metabolome_data.loc[:, list(reaction_substrates)].values
             model = _compute_model(
-                substrate_data, product_data,
+                substrate_data,
+                product_data,
                 substrates=substrates,
                 products=reaction_products,
                 simple_model=model.model,
                 simple_data=sub_data,
-                **kwargs
+                **kwargs,
             )
             # storing the results
             neighbour_models[reaction] = model
         else:
             neighbour_models[reaction] = LinearModel(
-                [], [], np.array([]), LinearRegression(),
-                np.array([]), np.array([]), np.array([]), np.ndarray([]),
-                active=model.active, outlier_samples=[]
+                [],
+                [],
+                np.array([]),
+                LinearRegression(),
+                np.array([]),
+                np.array([]),
+                np.array([]),
+                np.ndarray([]),
+                active=model.active,
+                outlier_samples=[],
             )
     return neighbour_models
 
 
 def confounder_correction(
-    metabolome_data: pd.DataFrame, covariates: pd.DataFrame,
-    random_effects: Union[str, List[str]] = None, **kwargs
+    metabolome_data: pd.DataFrame,
+    covariates: pd.DataFrame,
+    random_effects: Union[str, List[str], None] = None,
+    **kwargs,
 ) -> pd.DataFrame:
     """Correct for confounder using linear (mixed effect) models
 
@@ -547,10 +651,11 @@ def confounder_correction(
     if random_effects is None:
         corr_model = LinearRegression()
         corr_model.fit(covariates, metabolome_data)
-        pred_vals = corr_model.predict(metabolome_data.values)
+        pred_vals = corr_model.predict(covariates)
         corr_residuals = pd.DataFrame(
             metabolome_data.values - pred_vals,
-            index=metabolome_data.index, columns=metabolome_data.columns
+            index=metabolome_data.index,
+            columns=metabolome_data.columns,
         )
     else:
         # statsmodel cannot handle variables in formulas, which contain
@@ -558,7 +663,8 @@ def confounder_correction(
         # correction
         metabolites = metabolome_data.columns
         metabolome_data.columns = [
-            f"s{i + 1}" for i in np.arange(metabolome_data.shape[1])]
+            f"s{i + 1}" for i in np.arange(metabolome_data.shape[1])
+        ]
         # same with covariate names
         covariates.columns = [x.replace(" ", "_") for x in covariates.columns]
         random_effects = [x.replace(" ", "_") for x in random_effects]
@@ -566,7 +672,8 @@ def confounder_correction(
         lmm_data = pd.concat([metabolome_data, covariates], axis=1)
 
         fixed_effects = " + ".join(
-            covariates.columns[~np.isin(covariates.columns, random_effects)])
+            covariates.columns[~np.isin(covariates.columns, random_effects)]
+        )
 
         if isinstance(random_effects, str):
             random_effects = [random_effects]
@@ -576,22 +683,26 @@ def confounder_correction(
             # single random effect variable
             def lmm(metabolite):
                 model = MixedLM.from_formula(
-                    f"{metabolite} ~ {fixed_effects}", lmm_data,
-                    groups=lmm_data[random_effects[0]], **kwargs
+                    f"{metabolite} ~ {fixed_effects}",
+                    lmm_data,
+                    groups=lmm_data[random_effects[0]],
+                    **kwargs,
                 )
                 return model.fit()
         else:
             # multiple independent random effects
             vcf = {
-                rand_effect: f"0 + C({rand_effect})"
-                for rand_effect in random_effects
+                rand_effect: f"0 + C({rand_effect})" for rand_effect in random_effects
             }
             lmm_data["Group"] = 1
 
             def lmm(metabolite):
                 model = MixedLM.from_formula(
-                    f"{metabolite} ~ {fixed_effects}", groups="Group",
-                    vc_formula=vcf, data=lmm_data, **kwargs
+                    f"{metabolite} ~ {fixed_effects}",
+                    groups="Group",
+                    vc_formula=vcf,
+                    data=lmm_data,
+                    **kwargs,
                 )
                 return model.fit()
 
@@ -608,28 +719,29 @@ def confounder_correction(
                 # this is most likely a singular covariance matrix error
                 except ValueError as err:
                     tb = sys.exc_info()[2]
-                    raise ValueError(
-                        f"Error correcting {met}: {err}"
-                    ).with_traceback(tb)
+                    raise ValueError(f"Error correcting {met}: {err}").with_traceback(
+                        tb
+                    )
         corr_residuals = pd.DataFrame(
-            corr_res, index=metabolome_data.index, columns=metabolites)
+            corr_res, index=metabolome_data.index, columns=metabolites
+        )
 
     return corr_residuals
 
 
-def _prep_data(
-    graph, metabolome_data, covariates, scale, random_effects, **kwargs
-):
+def _prep_data(graph, metabolome_data, covariates, scale, random_effects, **kwargs):
     reaction_nodes = {}
-    for node, ntype in nx.get_node_attributes(graph, 'node_type').items():
-        if graph.nodes[node]['node_type'] == 'reaction':
+    for node, ntype in nx.get_node_attributes(graph, "node_type").items():
+        if graph.nodes[node]["node_type"] == "reaction":
             substrates = [
-                sub for sub in graph.predecessors(node)
-                if graph.nodes[sub]['node_type'] == 'metabolite'
+                sub
+                for sub in graph.predecessors(node)
+                if graph.nodes[sub]["node_type"] == "metabolite"
             ]
             products = [
-                prod for prod in graph.successors(node)
-                if graph.nodes[prod]['node_type'] == 'metabolite'
+                prod
+                for prod in graph.successors(node)
+                if graph.nodes[prod]["node_type"] == "metabolite"
             ]
             if substrates and products:
                 reaction_nodes[node] = (substrates, products)
@@ -637,47 +749,58 @@ def _prep_data(
     # TODO: check if axis sizes match up
     if covariates is not None:
         corr_residuals = confounder_correction(
-            metabolome_data, covariates, random_effects, **kwargs)
+            metabolome_data, covariates, random_effects, **kwargs
+        )
     else:
         corr_residuals = metabolome_data
 
     if scale:
         corr_residuals = pd.DataFrame(
             StandardScaler().fit_transform(corr_residuals.to_numpy()),
-            index=corr_residuals.index, columns=corr_residuals.columns
+            index=corr_residuals.index,
+            columns=corr_residuals.columns,
         )
 
     return corr_residuals, reaction_nodes
 
 
 def ld_estimation(
-    graph: nx.DiGraph, metabolome_data: pd.DataFrame,
-    covariates: pd.DataFrame = None, scale: bool = True,
-    random_effects: Union[str, List[str]] = None, **kwargs
+    graph: nx.DiGraph,
+    metabolome_data: pd.DataFrame,
+    covariates: pd.DataFrame = None,
+    scale: bool = True,
+    random_effects: Union[str, List[str]] = None,
+    **kwargs,
 ) -> Tuple[pd.DataFrame, Dict[str, LinearModel], Dict[str, LinearModel]]:
     warnings.warn(
         "'ld_estimation' is currently not supported! Please use "
         "'per_sample_ld_estimation'"
     )
     corr_residuals, reaction_nodes = _prep_data(
-        graph, metabolome_data, covariates, scale, random_effects)
+        graph, metabolome_data, covariates, scale, random_effects
+    )
 
     # first step: compute linear models per reaction
     initial_models, _ = _ld_models(reaction_nodes, corr_residuals, **kwargs)
     # second step: including 1-hop neighbours, that are connected via 'active'
     #              reactions
-    neighbour_models = _neighbour_models(graph, initial_models, corr_residuals,
-                                         **kwargs)
+    neighbour_models = _neighbour_models(
+        graph, initial_models, corr_residuals, **kwargs
+    )
     # extract the reaction values per sample
     initial_values = pd.DataFrame.from_dict(
-        {reaction: pd.Series(model.model_fit)
-         for reaction, model in initial_models.items()},
-        orient="index"
+        {
+            reaction: pd.Series(model.model_fit)
+            for reaction, model in initial_models.items()
+        },
+        orient="index",
     )
     neighbour_values = pd.DataFrame.from_dict(
-        {reaction: pd.Series(model.model_fit)
-         for reaction, model in neighbour_models.items()},
-        orient="index"
+        {
+            reaction: pd.Series(model.model_fit)
+            for reaction, model in neighbour_models.items()
+        },
+        orient="index",
     )
     res_diff = initial_values.abs() - neighbour_values.abs()
     return res_diff, neighbour_models, initial_models
@@ -691,17 +814,26 @@ def _scale_1D(x: np.ndarray, params: Tuple[float, float] = None):
 
 
 def per_sample_ld_estimation(
-    graph: nx.DiGraph, metabolome_data: pd.DataFrame, groups: pd.Series,
-    covariates: pd.DataFrame = None, compute_expl_var: bool = False,
-    var_as_pval: bool = False, combined_models: bool = False,
-    residual_summary: str = "expl_var", scale: bool = True,
-    control_group: str = None, r2_threshold: float = .5,
-    recompute_non_passing: bool = False, outlier_threshold: float = None,
-    random_effects: Union[str, List[str]] = None, lmm_args: dict = None,
-    verbose: bool = False, **kwargs
-) -> Tuple[Dict[str, LinearModel],
-           Dict[str, np.ndarray],
-           Dict[str, pd.Series]]:
+    graph: nx.DiGraph,
+    metabolome_data: pd.DataFrame,
+    groups: pd.Series,
+    covariates: pd.DataFrame = None,
+    compute_expl_var: bool = False,
+    var_as_pval: bool = False,
+    combined_models: bool = False,
+    residual_summary: str = "expl_var",
+    scale: bool = True,
+    control_group: str = None,
+    r2_threshold: float = 0.5,
+    recompute_non_passing: bool = False,
+    outlier_threshold: float = None,
+    random_effects: Union[str, List[str]] = None,
+    lmm_args: dict = None,
+    verbose: bool = False,
+    cross_fit: int = None,
+    group_blind_filter: bool = False,
+    **kwargs,
+) -> Tuple[Dict[str, LinearModel], Dict[str, np.ndarray], Dict[str, pd.Series]]:
     r"""Compute linear reaction-models
 
     TODO
@@ -750,8 +882,9 @@ def per_sample_ld_estimation(
         Whether to recompute models with case data that failed to pass the R2
         threshold for control data.
     outlier_threshold : float, optional
-        Threshold to remove outliers by Cook's distance. If `None` a default
-        on the basis of the survival function of a f-distribution is computed.
+        Threshold to remove outliers by Cook's distance. If `None` the
+        median of the F(p + 1, n - p - 1) distribution is used, with `p`
+        substrates and `n` fitted samples. `False` disables outlier removal.
     random_effects: str | List[str], optional
         Random effects for confounder correction. If `covariates` is None this
         has no effect. Else, this specifies which column(s) of `covariates` to
@@ -764,6 +897,15 @@ def per_sample_ld_estimation(
     verbose: bool, False
         If True, warnings will be raised whenever a model does not pass the
         R2 filter
+    cross_fit: int, optional
+        Number of cross-validation folds for computing the residuals of the
+        samples a model is fitted on (usually the controls) out-of-fold. With
+        in-sample residuals (None, the default and the original behaviour)
+        these samples have systematically smaller residuals than the other
+        group, which inflates between-group tests even without any group
+        difference. With `cross_fit`, both groups' residuals are out-of-sample
+        and computed with the same residual summary. Model fitting, outlier removal and the :math:`R^2` filter are
+        unchanged.
     kwargs
         Optional keyword arguments passed to model computation
         TODO
@@ -776,9 +918,7 @@ def per_sample_ld_estimation(
         explained variance instead of the residuals.
     """
     if groups.unique().size != 2:
-        raise ValueError(
-            "Exactly 2 groups must be given!"
-        )
+        raise ValueError("Exactly 2 groups must be given!")
     if control_group is None:
         control_group = groups.unique()[0]
     group_mask = groups == control_group
@@ -788,13 +928,11 @@ def per_sample_ld_estimation(
     # * scaling
     # * (possibly) confounder correction
     corr_residuals, reaction_nodes = _prep_data(
-        graph, metabolome_data, covariates, scale, random_effects,
-        **(lmm_args or {})
+        graph, metabolome_data, covariates, scale, random_effects, **(lmm_args or {})
     )
 
     if combined_models:
-        warnings.warn(
-            "Combined group computation currently not implemented")
+        warnings.warn("Combined group computation currently not implemented")
 
     if residual_summary == "expl_var":
         res_sum = _explained_variance
@@ -802,50 +940,76 @@ def per_sample_ld_estimation(
         res_sum = _normed_residuals
     else:
         raise ValueError(
-            "'residual_summary' must be 'expl_var' or 'norm', not "
-            f"{residual_summary}"
+            f"'residual_summary' must be 'expl_var' or 'norm', not {residual_summary}"
         )
 
     # print-function lazy loading to avoid too many if-else repeats
     if verbose:
+
         def r2_warn_func(reac: str):
             def warn(r2: float):
                 warnings.warn(
-                    f"{reac} failed to pass R2 with {round(r2, 4)}",
-                    category=R2Warning
+                    f"{reac} failed to pass R2 with {round(r2, 4)}", category=R2Warning
                 )
+
             return warn
     else:
+
         def r2_warn_func(reac: str):
             def warn(r2: float):
                 return None
+
             return warn
+
+    if group_blind_filter:
+        pooled_models, _ = _ld_models(
+            reaction_nodes,
+            corr_residuals.loc[groups.index, :],
+            res_sum,
+            r2_threshold=r2_threshold,
+            r2_warning=r2_warn_func,
+            outlier_threshold=outlier_threshold,
+            **kwargs,
+        )
+        reaction_nodes = {reac: reaction_nodes[reac] for reac in pooled_models}
+        r2_threshold = -np.inf
 
     # first step: compute linear models per reaction for control samples
     control_models, case_residuals = _ld_models(
-        reaction_nodes, corr_residuals.loc[group_mask, :], res_sum,
+        reaction_nodes,
+        corr_residuals.loc[group_mask, :],
+        res_sum,
         case_data=corr_residuals.loc[~group_mask, :],
-        r2_threshold=r2_threshold, r2_warning=r2_warn_func,
+        r2_threshold=r2_threshold,
+        r2_warning=r2_warn_func,
         recompute_non_passing=recompute_non_passing,
-        outlier_threshold=outlier_threshold, **kwargs
+        outlier_threshold=outlier_threshold,
+        cross_fit=cross_fit,
+        **kwargs,
     )
 
     if compute_expl_var:
         if var_as_pval:
+
             def assign_values(variances, var_arr, rea):
                 variances[rea] = _test_explained_variances(
-                    var_arr[group_mask], var_arr[~group_mask])
+                    var_arr[group_mask], var_arr[~group_mask]
+                )
         else:
+
             def assign_values(variancess, var_arr, rea):
                 variancess[rea] = var_arr
+
         # test case samples with multivariate test
         # => sample-wise
         explained_variances = {}
         for reaction, model in control_models.items():
             yhat = model.model.predict(
-                corr_residuals.loc[groups.index, model.substrates])
+                corr_residuals.loc[groups.index, model.substrates]
+            )
             expl_var = _explained_variance(
-                corr_residuals.loc[groups.index, model.products], yhat)
+                yhat, corr_residuals.loc[groups.index, model.products]
+            )
             assign_values(explained_variances, expl_var, reaction)
         return control_models, case_residuals, explained_variances
 
@@ -854,25 +1018,34 @@ def per_sample_ld_estimation(
     #     (based on p-norm or is there a multidimensional one?)
     scaled_residuals = {}
     if var_as_pval:
+
         def transform_residuals(rea, mod):
             ypred = mod.model.predict(
-                corr_residuals.loc[groups.index, model.substrates])
+                corr_residuals.loc[groups.index, mod.substrates]
+            )
             res = res_sum(
                 ypred,
-                corr_residuals.loc[groups.index, model.products],
-                kwargs.get("p", 2)
+                corr_residuals.loc[groups.index, mod.products],
+                kwargs.get("p", 2),
             )
             scaled_residuals[rea] = _test_explained_variances(
-                res[group_mask], res[~group_mask])
+                res[group_mask], res[~group_mask]
+            )
     else:
+
         def transform_residuals(rea, mod):
             scaled_control, control_dist = _scale_1D(mod.model_fit)
             scaled_case = _scale_1D(case_residuals[rea], control_dist)
             scaled_residuals[rea] = pd.Series(
                 np.hstack((scaled_control, scaled_case)),
-                index=np.hstack((metabolome_data.index[group_mask],
-                                 metabolome_data.index[~group_mask])),
+                index=np.hstack(
+                    (
+                        metabolome_data.index[group_mask],
+                        metabolome_data.index[~group_mask],
+                    )
+                ),
             )
+
     # TODO: parallelized option
     for reaction, model in control_models.items():
         transform_residuals(reaction, model)
