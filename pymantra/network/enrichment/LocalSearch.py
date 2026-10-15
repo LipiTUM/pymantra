@@ -569,7 +569,8 @@ class LocalSearch(ABC):
         self, seed_size: int, seed_options: Set[str]
     ):
         # setting the seed to be within the largest connected component
-        comp_nodes = list(seed_options)
+        # sorted: set order depends on the string hash seed
+        comp_nodes = sorted(seed_options)
         np.random.shuffle(comp_nodes)
 
         seed_node = None
@@ -1051,7 +1052,9 @@ class MetaboliteLocalSearch(LocalSearch):
 
             reaction_graph = nx.Graph()
             self._data_nodes = set()
-            for node in self._reaction_nodes:
+            # sorted: node order sets the C++ vertex indices, set order
+            # depends on the string hash seed (not reproducible otherwise)
+            for node in sorted(self._reaction_nodes):
                 if "data" in network.nodes[node].keys() or \
                         "vec_group_data" in network.nodes[node].keys():
                     reaction_graph.add_node(
@@ -1065,7 +1068,7 @@ class MetaboliteLocalSearch(LocalSearch):
                     f"{l_min}. Either update the reaction nodes with data or "
                     "decrease the 'l_min' parameter."
                 )
-            for edge in self.reaction_edges:
+            for edge in sorted(self.reaction_edges):
                 if edge[0] in self._data_nodes and edge[1] in self._data_nodes:
                     reaction_graph.add_edge(
                         edge[0], edge[1], edge_type=_REACTION_EDGE)
@@ -1131,7 +1134,8 @@ class MetaboliteLocalSearch(LocalSearch):
         # summed log-likelihood scores: noise nodes are all negative, so a
         # search seeded in noise has no improving move towards a module;
         # seed at a random positive-scoring node when there is one
-        positive = [n for n in seed_options
+        # sorted: set order depends on the string hash seed
+        positive = [n for n in sorted(seed_options)
                     if self._node_scores.get(n, 0.) > 0]
         if not positive:
             return super()._set_seed(seed_size, seed_options)

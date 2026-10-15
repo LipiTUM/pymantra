@@ -692,7 +692,13 @@ def _plot_mean_curve(yvals, mean_x, aucs, curve_type, plot_ax):
         )
 
 
-def _combined_estimates(graph, data, groups, train, control_group, **kwargs):
+def _combined_estimates(graph, data, groups, train, control_group,
+                        score=None, **kwargs):
+    if score is not None:
+        # label-free: nothing is fitted on the training controls; computed
+        # on both cohorts together, without labels
+        return compute_reaction_estimates(
+            graph, data, statistic="correlation", score=score)
     iter_ = data.index if isinstance(groups, pd.Series) else np.arange(data.shape[0])
 
     estimation_groups = pd.Series(

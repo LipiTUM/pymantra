@@ -114,7 +114,7 @@ def size_null(
         start = nodes[rng.integers(len(nodes))]
         chosen, total = {start}, scores.get(start, 0.)
         sums[1].append(total)
-        frontier = list(set(graph.neighbors(start)))
+        frontier = list(graph.neighbors(start))
         in_frontier = set(frontier)
         for k in range(2, max_size + 1):
             if not frontier:

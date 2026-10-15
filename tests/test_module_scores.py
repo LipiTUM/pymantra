@@ -123,3 +123,44 @@ def test_empirical_pvalue_ties():
     # degenerate observed sum ties with the degenerate nulls
     assert _empirical_pvalue(null, -2e-11) == 3 / 5
     assert _empirical_pvalue(null, 10.) == 1 / 5
+
+
+_REPRO_SCRIPT = """
+import json, warnings
+import networkx as nx, numpy as np, pandas as pd
+warnings.simplefilter("ignore")
+from pymantra.network import module_significance
+rng = np.random.default_rng(0)
+graph = nx.DiGraph()
+mets = [f"M{i}" for i in range(40)]
+graph.add_nodes_from(mets, node_type="metabolite")
+for i in range(60):
+    sub, prod = rng.choice(40, size=2, replace=False)
+    graph.add_node(f"R{i}", node_type="reaction")
+    graph.add_edge(mets[sub], f"R{i}", edge_type="SUBSTRATE")
+    graph.add_edge(f"R{i}", mets[prod], edge_type="PRODUCT")
+data = pd.DataFrame(rng.normal(size=(60, 40)), columns=mets)
+data.iloc[30:, :8] += 1.5
+groups = pd.Series(["C"] * 30 + ["D"] * 30, index=data.index)
+res = module_significance(graph, data, groups, n_permutations=1,
+                          n_rewirings=1, min_comp_size=5, score="shift")
+print(json.dumps([sorted(res["module"]), res["score"],
+                  res["rewiring"]["scores"]]))
+"""
+
+
+def test_search_independent_of_hash_seed():
+    # set iteration order of node names changes with PYTHONHASHSEED; the
+    # search must not depend on it
+    import os
+    import subprocess
+    import sys
+    outs = {
+        subprocess.run(
+            [sys.executable, "-c", _REPRO_SCRIPT], capture_output=True,
+            text=True, check=True,
+            env={**os.environ, "PYTHONHASHSEED": str(seed)}
+        ).stdout.strip().splitlines()[-1]
+        for seed in range(4)
+    }
+    assert len(outs) == 1

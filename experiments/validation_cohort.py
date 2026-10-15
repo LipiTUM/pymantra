@@ -1,3 +1,4 @@
+import argparse
 import json
 import pathlib
 import pickle
@@ -20,11 +21,19 @@ def load_groups(file):
     return groups[groups != "UC"]
 
 
+ap = argparse.ArgumentParser()
+ap.add_argument(
+    "--score", choices=["coupling", "shift"], default=None,
+    help="Label-free reaction score; uses the matching run_metabolome_"
+    "microbiome.py outputs. Default: the published linear-model pipeline.")
+score = ap.parse_args().score
+suffix = f"_{score}" if score else ""
+
 data_path = pathlib.Path(__file__).parent / "MetabolomeMicrobiome"
 fig_path = pathlib.Path(__file__).parent / "Figures"
 suppl_path = pathlib.Path(__file__).parent / "Supplement"
 
-enrichment_subgraph = json.load(open(data_path / "enrichment_results.json", "r"))
+enrichment_subgraph = json.load(open(data_path / f"enrichment_results{suffix}.json", "r"))
 graph = pickle.load(open(data_path / "metabolomics_network.pickle", "rb"))
 
 met_data = pd.read_csv(data_path / "metabolite_data.csv", index_col=0)
@@ -47,6 +56,7 @@ residuals = _combined_estimates(
     pd.concat([sample_groups, validation_groups]),
     range(sample_groups.size),
     "Control",
+    score=score,
     recompute_non_passing=True,
 )
 discovery_data = residuals.loc[met_data.columns, :]
@@ -54,7 +64,7 @@ validation_data = residuals.loc[validation_groups.index, :]
 
 
 # optimize hyperparameters on discovery cohort
-rf_optim_file = data_path / "rf_optim_params.pickle"
+rf_optim_file = data_path / f"rf_optim_params{suffix}.pickle"
 if not rf_optim_file.exists():
     rf_search_space = generate_search_space(
         (20, 150, "n_estimators"),
@@ -71,7 +81,7 @@ if not rf_optim_file.exists():
         n_jobs=4,
     )
     print(f"Optimized AUC value {1 - rf_opt_params.fun}")
-    plot_gp_optimization(rf_opt_params, data_path / "RFOptimizationResults.pdf")
+    plot_gp_optimization(rf_opt_params, data_path / f"RFOptimizationResults{suffix}.pdf")
 
     pickle.dump(rf_opt_params.x, open(rf_optim_file, "wb"))
 
@@ -79,7 +89,7 @@ if not rf_optim_file.exists():
 # total model
 # train classifier with optimal parameters from CV on entire discovery cohort
 # NOTE: we decided to *NOT* use the optimized version => remove
-rf_opt_settings = pickle.load(open(data_path / "rf_optim_params.pickle", "rb"))
+rf_opt_settings = pickle.load(open(rf_optim_file, "rb"))
 total_model = RandomForestClassifier(random_state=123)
 total_model.fit(discovery_data, sample_groups)
 
@@ -98,7 +108,7 @@ plot_evaluation(
     linewidth=3,
 )
 plt.tight_layout()
-fig.savefig(fig_path / "validation_model.pdf")
+fig.savefig(fig_path / f"validation_model{suffix}.pdf")
 plt.close(fig)
 
 # roc + pr curves
@@ -133,5 +143,5 @@ plot_evaluation(
 )
 
 plt.tight_layout()
-fig.savefig(suppl_path / "validation_model.pdf")
+fig.savefig(suppl_path / f"validation_model{suffix}.pdf")
 plt.close(fig)
