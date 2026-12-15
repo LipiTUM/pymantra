@@ -30,16 +30,18 @@ def coupling_scores(
       contribution to the covariance. Unaffected by added noise in one
       metabolite, but also responds to variance changes of coupled
       metabolites.
-    - shift: :math:`(z_P - \mathrm{sign}(\rho) z_S) / \sqrt{2}`, the signed
-      orthogonal (total least squares) residual: the product moved
-      relative to what its substrate predicts. Swapping substrates and
-      products flips its sign.
+    - shift: :math:`(z_P - z_S) / \sqrt{2}`, the difference of the
+      standardised product and substrate (a standardised log ratio on log
+      data): the product moved relative to its substrate. The sign is
+      fixed, not taken from :math:`\rho`: a change of the reaction itself
+      (e.g. of its enzyme) moves substrate and product in opposite
+      directions, so with large effects the pooled :math:`\rho` flips sign
+      and a :math:`\rho`-signed residual would cancel the effect. Swapping
+      substrates and products flips its sign.
 
     Reactions with several pairs average the pair scores weighted by
     :math:`|\rho|`, with each pair's coupling aligned to positive
-    :math:`\rho`. For such reactions with pairs of mixed correlation sign
-    the shift score is not exactly invariant to swapping substrates and
-    products.
+    :math:`\rho`.
 
     Neither score can attribute a change caused by an unmeasured source or
     sink of a metabolite (transport, unmeasured reactions).
@@ -86,6 +88,6 @@ def coupling_scores(
         if statistic == "correlation":
             cpl = cpl - np.abs(r) / 2 * (zs ** 2 + zp ** 2) + np.abs(r)
         coupling[reaction] = (w * cpl).sum(axis=1)
-        shift[reaction] = (w * (zp - sign * zs)).sum(axis=1) / np.sqrt(2)
+        shift[reaction] = (w * (zp - zs)).sum(axis=1) / np.sqrt(2)
     return (pd.DataFrame(coupling, index=data.index),
             pd.DataFrame(shift, index=data.index))

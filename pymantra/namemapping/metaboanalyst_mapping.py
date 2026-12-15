@@ -7,7 +7,9 @@ MA_URL = "https://rest.xialab.ca/api/mapcompounds"
 HEADERS = {"Content-Type": "application/json", "cache-control": "no-cache"}
 
 
-def metaboanalyst_name_mapping(metabolites, source_type: str = "name") -> pd.DataFrame:
+def metaboanalyst_name_mapping(
+    metabolites, source_type: str = "name"
+) -> pd.DataFrame:
     """Convert a metabolite name or database ID to other IDs
 
     Convert between different metabolite naming conventions and database ID
@@ -44,7 +46,10 @@ def metaboanalyst_name_mapping(metabolites, source_type: str = "name") -> pd.Dat
         "POST", MA_URL, data=dstr.encode("utf-8"), headers=HEADERS
     )
     if not ma_query.ok:
-        raise ValueError(f"Unexpected error in metaboanalyst query: {ma_query.reason}")
+        raise ValueError(
+            "Unexpected error in metaboanalyst query: "
+            f"{ma_query.reason}"
+        )
     ma_mapping = pd.DataFrame.from_dict(json.loads(ma_query.text))
     ma_mapping.index = metabolites
     return ma_mapping

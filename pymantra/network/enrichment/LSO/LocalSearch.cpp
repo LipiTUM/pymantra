@@ -1065,7 +1065,9 @@ PyObject *LocalSearch::get_best_solution() {
     Graph::vertex_descriptor vertex;
     for (size_t vertex_idx : solution.solution) {
         vertex = boost::vertex(vertex_idx, graph);
-        PySet_Add(vertex_set, PyUnicode_FromString(graph[vertex].name.c_str()));
+        PyObject *name = PyUnicode_FromString(graph[vertex].name.c_str());
+        PySet_Add(vertex_set, name);
+        Py_DECREF(name);
     }
     return vertex_set;
 }
@@ -1182,16 +1184,27 @@ PyObject *LocalSearch::get_objective_values() {
             "No values computed yet, please call 'precompute' or 'run_local_search' first!"
         );
     }
+    if (this->objective_function != microbiome_reaction_dysregulation &&
+        this->objective_function != reaction_dysregulation &&
+        this->objective_function != summed_objectives) {
+        throw std::runtime_error("Currently only single-omics and metabolome-microbiome analyses are supported");
+    }
+    // PyDict_SetItem does not steal references: release what we create
     PyObject *objectives = PyDict_New(), *vertices = PyDict_New();
     Graph::vertex_iterator vertex, v_end;
     for (tie(vertex, v_end) = boost::vertices(graph); vertex != v_end; ++vertex) {
         if (graph[*vertex].type == "reaction") {
-            PyDict_SetItem(vertices,
-                           PyUnicode_FromString(graph[*vertex].name.c_str()),
-                           PyFloat_FromDouble(graph[*vertex].objective));
+            PyObject *name = PyUnicode_FromString(graph[*vertex].name.c_str());
+            PyObject *value = PyFloat_FromDouble(graph[*vertex].objective);
+            PyDict_SetItem(vertices, name, value);
+            Py_DECREF(name);
+            Py_DECREF(value);
         }
     }
-    PyDict_SetItem(objectives, PyUnicode_FromString("nodes"), vertices);
+    PyObject *key = PyUnicode_FromString("nodes");
+    PyDict_SetItem(objectives, key, vertices);
+    Py_DECREF(key);
+    Py_DECREF(vertices);
     // only in this case edge_values are required
     if (this->objective_function == microbiome_reaction_dysregulation) {
         PyObject *edges = PyDict_New();
@@ -1204,14 +1217,16 @@ PyObject *LocalSearch::get_objective_values() {
                 tgt = graph[target(*edge, graph)].name;
                 PyTuple_SetItem(pyedge, 0, PyUnicode_FromString(src.c_str()));
                 PyTuple_SetItem(pyedge, 1, PyUnicode_FromString(tgt.c_str()));
-                PyDict_SetItem(edges, pyedge, PyFloat_FromDouble(graph[*edge].objective));
+                PyObject *value = PyFloat_FromDouble(graph[*edge].objective);
+                PyDict_SetItem(edges, pyedge, value);
+                Py_DECREF(pyedge);
+                Py_DECREF(value);
             }
         }
-        PyDict_SetItem(objectives, PyUnicode_FromString("edges"), edges);
-    }
-    else if (this->objective_function != reaction_dysregulation &&
-             this->objective_function != summed_objectives) {
-        throw std::runtime_error("Currently only single-omics and metabolome-microbiome analyses are supported");
+        key = PyUnicode_FromString("edges");
+        PyDict_SetItem(objectives, key, edges);
+        Py_DECREF(key);
+        Py_DECREF(edges);
     }
     return objectives;
 }

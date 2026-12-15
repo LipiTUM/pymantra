@@ -306,3 +306,14 @@ class TestNeo4j:
         # getting edges of a particular node
         self.gen.get_node_edges("M03072")
         self.gen.get_node_edges("M03072", "metabolite")
+
+
+def test_neo4j_nodes_queries_are_valid_cypher():
+    """Every node query has balanced parentheses (no database needed)"""
+    queries = []
+    generator = object.__new__(NetworkGenerator)
+    generator.run = lambda query, *a, **k: queries.append(query) or []
+    generator._extract_nodes_from_results_ = lambda result: []
+    generator.neo4j_nodes
+    assert queries
+    assert all(q.count("(") == q.count(")") for q in queries)

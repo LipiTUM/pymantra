@@ -432,7 +432,7 @@ class NetworkGenerator(Neo4jBaseConnector):
         return {
             label: {
                 node for node in self._extract_nodes_from_results_(
-                        self.run(f"MATCH (n:{label} RETURN n")
+                        self.run(f"MATCH (n:{label}) RETURN n")
                 )
             }
             for label in NODE_TYPES

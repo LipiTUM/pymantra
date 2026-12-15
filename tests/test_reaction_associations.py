@@ -55,3 +55,11 @@ def test_fisher_z_spearman_more_conservative():
     p_pearson = fisher_z_test(.6, 34, .2, 68)
     p_spearman = fisher_z_test(.6, 34, .2, 68, spearman=True)
     assert p_spearman > p_pearson
+
+
+def test_fisher_z_test_perfect_correlation():
+    with np.errstate(all="raise"):
+        p = fisher_z_test(np.array([1., -1., 1.]), 30,
+                          np.array([1., -1., .2]), 30)
+    assert p[0] == p[1] == 1.
+    assert 0 <= p[2] < 1e-6

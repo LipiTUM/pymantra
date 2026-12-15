@@ -339,8 +339,10 @@ def compute_multiomics_associations(
         corr_mo = confounder_correction(
             multi_omics, covariates, random_effects, **lmm_args
         )
-        return associate_multiomics_ld(residuals, sample_groups, corr_mo, **kwargs)
-    return associate_multiomics_ld(residuals, sample_groups, multi_omics, **kwargs)
+        return associate_multiomics_ld(
+            residuals, sample_groups, corr_mo, **kwargs)
+    return associate_multiomics_ld(
+        residuals, sample_groups, multi_omics, **kwargs)
 
 
 def _add_multiomics_associations(
@@ -357,7 +359,8 @@ def _add_multiomics_associations(
             reaction_data, sample_groups, multi_omics, **kwargs
         )
     corr_dict = {
-        group: associations[group].to_dict() for group in sample_groups.unique()
+        group: associations[group].to_dict()
+        for group in sample_groups.unique()
     }
 
     edge_data = {

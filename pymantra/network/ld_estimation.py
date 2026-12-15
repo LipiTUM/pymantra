@@ -145,7 +145,8 @@ def _fstats(
             ssd_simple = np.sum((Y - np.mean(Y, axis=0)) ** 2, axis=0)
         p_simple = 1
     elif p_simple is None:
-        raise ValueError("'p_simple' must be given, when 'ssd_simple' is given.")
+        raise ValueError(
+            "'p_simple' must be given, when 'ssd_simple' is given.")
     if norm_multiple:
         dist = np.linalg.norm(Y - y_hat, axis=1)
         ssd_fit = np.sum(dist**2, axis=0)
@@ -432,7 +433,10 @@ def _ld_models(
 ) -> Tuple[Dict[str, LinearModel], Dict[str, np.ndarray]]:
     if case_data is not None:
 
-        def _model(sub_data, prod_data, reac, subs, prods, model_dict, res, inv=False):
+        def _model(
+            sub_data, prod_data, reac, subs, prods, model_dict, res,
+            inv=False
+        ):
             if len(subs) == len(prods) and np.all(np.isin(subs, prods)):
                 return
             lm = _compute_model(
@@ -692,7 +696,8 @@ def confounder_correction(
         else:
             # multiple independent random effects
             vcf = {
-                rand_effect: f"0 + C({rand_effect})" for rand_effect in random_effects
+                rand_effect: f"0 + C({rand_effect})"
+                for rand_effect in random_effects
             }
             lmm_data["Group"] = 1
 
@@ -719,9 +724,9 @@ def confounder_correction(
                 # this is most likely a singular covariance matrix error
                 except ValueError as err:
                     tb = sys.exc_info()[2]
-                    raise ValueError(f"Error correcting {met}: {err}").with_traceback(
-                        tb
-                    )
+                    raise ValueError(
+                        f"Error correcting {met}: {err}"
+                    ).with_traceback(tb)
         corr_residuals = pd.DataFrame(
             corr_res, index=metabolome_data.index, columns=metabolites
         )
@@ -729,7 +734,9 @@ def confounder_correction(
     return corr_residuals
 
 
-def _prep_data(graph, metabolome_data, covariates, scale, random_effects, **kwargs):
+def _prep_data(
+    graph, metabolome_data, covariates, scale, random_effects, **kwargs
+):
     reaction_nodes = {}
     for node, ntype in nx.get_node_attributes(graph, "node_type").items():
         if graph.nodes[node]["node_type"] == "reaction":
@@ -833,7 +840,9 @@ def per_sample_ld_estimation(
     cross_fit: int = None,
     group_blind_filter: bool = False,
     **kwargs,
-) -> Tuple[Dict[str, LinearModel], Dict[str, np.ndarray], Dict[str, pd.Series]]:
+) -> Tuple[
+    Dict[str, LinearModel], Dict[str, np.ndarray], Dict[str, pd.Series]
+]:
     r"""Compute linear reaction-models
 
     TODO
@@ -855,7 +864,7 @@ def per_sample_ld_estimation(
         have categorical data as strings you can use the `pandas.get_dummies`
         function to encode them as integers. Make sure to use `drop_first` to
         avoid introducing collinearity see
-        (https://stackoverflow.com/questions/31498390/how-to-get-pandas-get-dummies-to-emit-n-1-variables-to-avoid-collinearity) # noqa: E501
+        (https://stackoverflow.com/questions/31498390/how-to-get-pandas-get-dummies-to-emit-n-1-variables-to-avoid-collinearity)
         The correction currently only supports simple fixed and random effects
         inclusion. For more complex setups including factor interaction, it is
         recommended to do the correction beforehand and only pass the residuals
@@ -904,8 +913,8 @@ def per_sample_ld_estimation(
         these samples have systematically smaller residuals than the other
         group, which inflates between-group tests even without any group
         difference. With `cross_fit`, both groups' residuals are out-of-sample
-        and computed with the same residual summary. Model fitting, outlier removal and the :math:`R^2` filter are
-        unchanged.
+        and computed with the same residual summary. Model fitting, outlier
+        removal and the :math:`R^2` filter are unchanged.
     kwargs
         Optional keyword arguments passed to model computation
         TODO
@@ -928,7 +937,8 @@ def per_sample_ld_estimation(
     # * scaling
     # * (possibly) confounder correction
     corr_residuals, reaction_nodes = _prep_data(
-        graph, metabolome_data, covariates, scale, random_effects, **(lmm_args or {})
+        graph, metabolome_data, covariates, scale, random_effects,
+        **(lmm_args or {})
     )
 
     if combined_models:
@@ -940,7 +950,8 @@ def per_sample_ld_estimation(
         res_sum = _normed_residuals
     else:
         raise ValueError(
-            f"'residual_summary' must be 'expl_var' or 'norm', not {residual_summary}"
+            "'residual_summary' must be 'expl_var' or 'norm', not "
+            f"{residual_summary}"
         )
 
     # print-function lazy loading to avoid too many if-else repeats
@@ -949,7 +960,8 @@ def per_sample_ld_estimation(
         def r2_warn_func(reac: str):
             def warn(r2: float):
                 warnings.warn(
-                    f"{reac} failed to pass R2 with {round(r2, 4)}", category=R2Warning
+                    f"{reac} failed to pass R2 with {round(r2, 4)}",
+                    category=R2Warning
                 )
 
             return warn

@@ -83,6 +83,12 @@ cdef class LocalSearchOptimization:
     cdef LocalSearch* lso
     groups: set
 
+    def __dealloc__(self):
+        # free the C++ object allocated in __cinit__ (it holds the whole
+        # graph; without this every local search leaks it)
+        if self.lso != NULL:
+            del self.lso
+
     def __cinit__(
         self, network: nx.Graph, temp: float, delta_min: float, l_min: int,
         l_max: int, max_iter: int, objective_function: str, p: float = 1,

@@ -42,6 +42,20 @@ def test_orientation_and_sign(statistic):
     assert np.allclose(fwd[0], neg[0])
 
 
+def test_shift_survives_negative_pooled_correlation():
+    """A large opposite-direction change (substrate up, product down)
+    makes the pooled correlation negative; the shift score keeps the
+    group difference instead of cancelling it"""
+    rng = np.random.default_rng(2)
+    data = _pair(n=200, seed=2)
+    case = rng.permutation(200) < 100
+    data.loc[case, "S"] += 3
+    data.loc[case, "P"] -= 3
+    assert data.corr().iloc[0, 1] < 0
+    _, shift = coupling_scores(data, {"R": (["S"], ["P"])})
+    assert ranksums(shift.loc[~case, "R"], shift.loc[case, "R"]).pvalue < 1e-10
+
+
 def _graph(m):
     graph = nx.DiGraph()
     for i in range(m):

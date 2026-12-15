@@ -35,8 +35,11 @@ def fisher_z_test(
     np.ndarray
         Two-sided p-value(s), same shape as `r1`/`r2`
     """
-    z1 = np.arctanh(r1)
-    z2 = np.arctanh(r2)
+    # |r| = 1 (collinear pair) has an infinite z; keep it finite so two
+    # perfect correlations compare equal (p = 1) instead of giving nan
+    bound = 1 - 1e-12
+    z1 = np.arctanh(np.clip(r1, -bound, bound))
+    z2 = np.arctanh(np.clip(r2, -bound, bound))
     c = 1.06 if spearman else 1.
     se = np.sqrt(c / (n1 - 3) + c / (n2 - 3))
     z = (z1 - z2) / se

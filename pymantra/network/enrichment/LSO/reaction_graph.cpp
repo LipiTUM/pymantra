@@ -16,7 +16,9 @@ using boost::vertex;
 
 string pystring_to_string(PyObject *pystring) {
     PyObject *pyrepr = PyObject_Str(pystring);
-    return PyUnicode_AsUTF8(pyrepr);
+    string out = PyUnicode_AsUTF8(pyrepr);
+    Py_DECREF(pyrepr);
+    return out;
 }
 
 
@@ -240,7 +242,8 @@ PyObject *subgraph_to_py(subgraph& edges) {
         PyObject *pyedge = PyTuple_New(2);
         PyTuple_SetItem(pyedge, 0, PyUnicode_FromString(edge.first.c_str()));
         PyTuple_SetItem(pyedge, 1, PyUnicode_FromString(edge.second.c_str()));
-        PySet_Add(pyedges, pyedge);
+        PySet_Add(pyedges, pyedge);  // does not steal the reference
+        Py_DECREF(pyedge);
     }
     return pyedges;
 }

@@ -22,7 +22,7 @@ if __name__ == "__main__":
                         elem.type
                     ))
 
-    read_env(pathlib.Path(__file__).parent.parent.parent / ".env")
+    read_env(pathlib.Path(__file__).parents[3] / ".env")
     AUTH = (os.getenv("NEO4J_USER"), os.getenv("NEO4J_PASSWORD"))
     gen = NetworkGenerator("bolt://127.0.0.1:7687", AUTH)
 

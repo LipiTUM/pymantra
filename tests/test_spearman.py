@@ -32,7 +32,8 @@ class TestSpearman:
 
     def test_2d(self):
         r, p = time_exec(spearmanr, self.x, self.y, name="scipy")
-        cor, pval = time_exec(spearmans_correlation, self.x, self.y, 1, name="c++")
+        cor, pval = time_exec(
+            spearmans_correlation, self.x, self.y, 1, name="c++")
         compare_results(r, p, cor, pval)
 
     def test_2d_with_nan(self):
@@ -46,7 +47,8 @@ class TestSpearman:
 
     def test_2d_omp(self):
         r, p = time_exec(spearmanr, self.x, self.y, name="scipy")
-        cor, pval = time_exec(spearmans_correlation, self.x, self.y, 4, name="c++")
+        cor, pval = time_exec(
+            spearmans_correlation, self.x, self.y, 4, name="c++")
         compare_results(r, p, cor, pval)
 
     def test_2d_with_nan_omp(self):
