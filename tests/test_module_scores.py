@@ -23,6 +23,18 @@ def test_bum_scores():
     assert np.mean([scores[i] < 0 for i in range(500)]) > .95
 
 
+def test_bum_scores_fixed_params():
+    rng = np.random.default_rng(0)
+    pvals = dict(enumerate(np.r_[rng.uniform(size=200),
+                                 1e-6 * rng.uniform(size=20)]))
+    fit = bum_fit(np.array(list(pvals.values())))
+    assert bum_scores(pvals, params=fit) == bum_scores(pvals)
+    # another fit only moves the zero point (tau) and the common scale
+    other = bum_scores(pvals, params=(.9, .3))
+    order = sorted(pvals, key=pvals.get)
+    assert [other[n] for n in order] == sorted(other.values(), reverse=True)
+
+
 def test_size_null():
     graph = nx.path_graph(10)
     mean, sd = size_null(graph, {n: 1. for n in graph}, 12, n_samples=200)
@@ -61,6 +73,17 @@ def test_bum_search_recovers_module(size_calibration):
     assert len(found & planted) / len(found | planted) >= .75
 
 
+def test_bum_search_given_fit_and_scores():
+    planted = {0, 1, 2, 3, 8, 9, 10, 11}
+    lso, _ = _lattice_search(0., planted, bum_params=(.8, .4))
+    assert lso.bum_params == (.8, .4)
+    # given node scores are used as they are, regardless of the data
+    scores = {f"R{n}": 1. if n in planted else -1. for n in range(64)}
+    lso, planted = _lattice_search(0., planted, node_scores=scores)
+    assert lso.node_scores == scores and lso.bum_params is None
+    assert set(lso.solution[0].subgraph) == planted
+
+
 def test_set_objectives_unknown_node():
     lso, _ = _lattice_search(0., set())
     with pytest.raises(ValueError):
@@ -93,13 +116,16 @@ def test_module_significance():
                         columns=[f"M{i}" for i in range(12)])
     groups = pd.Series(["C"] * 20 + ["D"] * 20, index=data.index)
     res = module_significance(
-        graph, data, groups, n_permutations=3, n_rewirings=2, l_min=3,
-        max_iter=10, min_comp_size=5)
+        graph, data, groups, n_permutations=3, n_rewirings=2,
+        n_score_permutations=2, l_min=3, max_iter=10, min_comp_size=5)
     assert res["module"] and np.isfinite(res["score"])
+    assert res["fraction"] <= 1 and len(res["bum_params"]) == 2
     assert len(res["label_permutation"]["scores"]) == 3
     assert len(res["rewiring"]["scores"]) == 2
-    for null in ("label_permutation", "rewiring"):
+    assert len(res["score_permutation"]["fractions"]) == 2
+    for null in ("label_permutation", "rewiring", "score_permutation"):
         assert 0 < res[null]["pvalue"] <= 1
+        assert 0 < res[null]["fraction_pvalue"] <= 1
 
 
 def test_module_significance_score():

@@ -50,7 +50,7 @@ struct BestAction {
 
 
 
-bool action_greater(BestAction &a, BestAction &b);
+bool action_greater(const BestAction &a, const BestAction &b);
 
 
 AdjacencyIter draw_random_neighbour();
@@ -59,7 +59,7 @@ AdjacencyIter draw_random_neighbour();
 // inline bool operator==(const BestAction& a, BestAction &b) { return a.score == b.score; }
 
 typedef bool (* comp_double)(double, double);
-typedef bool (* comp_action)(BestAction, BestAction);
+typedef bool (* comp_action)(const BestAction&, const BestAction&);
 
 
 #endif //ENRICHMENT_LSO_UTILS_HPP

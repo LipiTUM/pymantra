@@ -2,14 +2,14 @@
 
 
 template<typename T, typename F>
-T opt(T a, T b, F comp) {
+const T& opt(const T& a, const T& b, F comp) {
     if (comp(a, b)) return a;
     return b;
 }
 
 
 template<typename T, typename F>
-T opt(T a, T b, T c, F comp) {
+const T& opt(const T& a, const T& b, const T& c, F comp) {
     if (comp(a, b)) {
         if (comp(a, c)) return a;
         return c;

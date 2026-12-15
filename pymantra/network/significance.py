@@ -8,10 +8,20 @@
   substrate and product edges, estimates are recomputed on the rewired
   reactions and the search is rerun with the true labels.
 
-Both compare the module of the real data with the modules found under the
+- node score permutation (optional): does the topology concentrate the
+  signal? The real data's node scores are shuffled across the reactions of
+  the real graph and the search is rerun. Node scores are the same as
+  observed, only their placement differs, so unlike rewiring it does not
+  also ask whether real reactions carry more signal than random metabolite
+  pairs.
+
+All compare the module of the real data with the modules found under the
 null (Reyna et al. 2018; Lazareva et al. 2021) and are reported
-separately. The test statistic is the module's summed BUM node score
-(log-likelihood ratio, as in heinz), not the size-calibrated z-score the
+separately. Under rewiring the graphs differ in how much signal they hold,
+so the module's `fraction` of the graph's positive node score is reported
+as a second, signal-normalised statistic. The main test statistic is the
+module's summed BUM node score (log-likelihood ratio, as in heinz), not
+the size-calibrated z-score the
 search maximises: the z-score standardises each data set's score
 distribution away, so it reaches similar values on noise and on real
 modules and has no power as a test statistic.
@@ -83,8 +93,9 @@ def degree_preserving_rewiring(
 
 def _best_module(graph, estimates, sample_groups, control_group, seed,
                  n_repeats, min_comp_size, lso_kwargs):
-    """(summed node score, module, search score) of the best module over
-    components and repeats"""
+    """Best module over components and repeats: summed node `score`,
+    `module`, `search_score`, `fraction` of the positive node score in the
+    module, `node_scores` and `bum_params`"""
     graph = graph.copy()
     add_reaction_estimates(graph, sample_groups, estimates,
                            control_group=control_group)
@@ -97,22 +108,31 @@ def _best_module(graph, estimates, sample_groups, control_group, seed,
             if result.score > best[0]:
                 best = (result.score, set(result.subgraph))
     scores = lso.node_scores
-    return sum(scores[n] for n in best[1]), best[1], best[0]
+    module_score = sum(scores[n] for n in best[1])
+    positive = sum(v for v in scores.values() if v > 0)
+    return {"score": module_score, "module": best[1], "search_score": best[0],
+            "fraction": module_score / positive if positive > 0 else 0.,
+            "node_scores": scores, "bum_params": lso.bum_params}
 
 
 def _null_job(args):
     kind, graph, data, estimates, groups, control_group, seed, \
         n_repeats, min_comp_size, statistic, score, permute, lso_kwargs = args
+    rng = np.random.default_rng(seed)
     if kind == "label":
-        rng = np.random.default_rng(seed)
         groups = permute(groups, rng)
+    elif kind == "score":
+        nodes = sorted(lso_kwargs["node_scores"])
+        values = rng.permutation([lso_kwargs["node_scores"][n] for n in nodes])
+        lso_kwargs = {**lso_kwargs, "node_scores": dict(zip(nodes, values))}
     else:
         graph = degree_preserving_rewiring(graph, seed=seed)
         estimates = compute_reaction_estimates(graph, data,
                                                statistic=statistic,
                                                score=score)
-    return _best_module(graph, estimates, groups, control_group, seed,
-                        n_repeats, min_comp_size, lso_kwargs)[0]
+    res = _best_module(graph, estimates, groups, control_group, seed,
+                       n_repeats, min_comp_size, lso_kwargs)
+    return res["score"], res["fraction"]
 
 
 def _empirical_pvalue(null: np.ndarray, observed: float,
@@ -137,6 +157,7 @@ def module_significance(
     control_group=None,
     n_permutations: int = 100,
     n_rewirings: int = 100,
+    n_score_permutations: int = 0,
     permute: Callable = _shuffle,
     statistic: str = "correlation",
     score: str = "coupling",
@@ -144,6 +165,7 @@ def module_significance(
     min_comp_size: int = 25,
     seed: int = 0,
     n_jobs: int = 1,
+    fix_bum_fit: bool = True,
     **lso_kwargs,
 ) -> dict:
     """Best local search module and its significance under two nulls
@@ -162,6 +184,8 @@ def module_significance(
         Label permutations (0 skips this null)
     n_rewirings : int, 100
         Degree-preserving rewirings (0 skips this null)
+    n_score_permutations : int, 0
+        Node score permutations on the real graph (0 skips this null)
     permute : Callable, optional
         `permute(sample_groups, rng) -> pd.Series`. Default: plain shuffle,
         which is only valid for independent samples; pass a within-pair
@@ -182,6 +206,12 @@ def module_significance(
         Random seed
     n_jobs : int, 1
         Processes for the null runs
+    fix_bum_fit : bool, True
+        Score label-permutation and rewiring runs with the BUM fit of the
+        observed data instead of refitting each run. Without signal a refit
+        often degenerates (all node scores ~0), so null sums tie with or
+        beat the observed one by float noise; with a fixed fit all runs are
+        scored by the same function of their p-values.
     lso_kwargs
         :class:`MetaboliteLocalSearch` arguments; defaults: temp=10,
         delta_min=1e-4, l_min=5, l_max=None (all reactions), max_iter=40,
@@ -192,10 +222,12 @@ def module_significance(
     -------
     dict
         `module` of the real data, its summed BUM node `score` (the test
-        statistic) and `search_score` (the size-calibrated objective); per
-        null ("label_permutation", "rewiring") the null `scores` and the
-        empirical `pvalue` (1 + #null >= score) / (1 + n), null scores
-        within 1e-6 of `score` counted as ties
+        statistic), `search_score` (the search objective), `fraction` (of
+        the positive node score in the module) and `bum_params`; per null
+        ("label_permutation", "rewiring", "score_permutation") the null
+        `scores` and `fractions` and the empirical `pvalue` and
+        `fraction_pvalue`, (1 + #null >= observed) / (1 + n), null values
+        within 1e-6 of the observed counted as ties
     """
     if control_group is None:
         control_group = sample_groups.iloc[0]
@@ -204,25 +236,38 @@ def module_significance(
                   "objective_function": "bum", **lso_kwargs}
     estimates = compute_reaction_estimates(graph, metabolite_data,
                                            statistic=statistic, score=score)
-    module_score, module, search_score = _best_module(
+    observed = _best_module(
         graph, estimates, sample_groups, control_group, seed, n_repeats,
         min_comp_size, lso_kwargs)
-    out = {"score": module_score, "module": module,
-           "search_score": search_score}
-    for kind, n in (("label", n_permutations), ("rewiring", n_rewirings)):
+    out = {k: observed[k] for k in
+           ("score", "module", "search_score", "fraction", "bum_params")}
+    null_kwargs = {
+        "label": {"bum_params": observed["bum_params"]} if fix_bum_fit
+        else {},
+        "score": {"node_scores": observed["node_scores"]},
+    }
+    null_kwargs["rewiring"] = null_kwargs["label"]
+    names = {"label": "label_permutation", "rewiring": "rewiring",
+             "score": "score_permutation"}
+    for kind, n in (("label", n_permutations), ("rewiring", n_rewirings),
+                    ("score", n_score_permutations)):
         if not n:
             continue
+        kwargs = {**lso_kwargs, **null_kwargs[kind]}
         jobs = [(kind, graph, metabolite_data, estimates, sample_groups,
                  control_group, seed + i + 1, n_repeats, min_comp_size,
-                 statistic, score, permute, lso_kwargs) for i in range(n)]
+                 statistic, score, permute, kwargs) for i in range(n)]
         if n_jobs > 1:
             with ProcessPoolExecutor(n_jobs) as pool:
                 null = list(pool.map(_null_job, jobs))
         else:
             null = [_null_job(job) for job in jobs]
-        null = np.array(null)
-        out["label_permutation" if kind == "label" else kind] = {
+        null, fractions = np.array(null).T
+        out[names[kind]] = {
             "scores": null.tolist(),
-            "pvalue": _empirical_pvalue(null, module_score),
+            "pvalue": _empirical_pvalue(null, observed["score"]),
+            "fractions": fractions.tolist(),
+            "fraction_pvalue": _empirical_pvalue(
+                fractions, observed["fraction"]),
         }
     return out

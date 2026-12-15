@@ -34,11 +34,15 @@ def bum_fit(pvals: np.ndarray) -> Tuple[float, float]:
     r"""Maximum-likelihood fit of :math:`f(p) = \lambda + (1 - \lambda) a
     p^{a - 1}` (Pounds & Morris 2003)
 
+    NaN p-values count as p = 1.
+
     Returns
     -------
     Tuple[float, float]
         :math:`\lambda` (mixing weight of the uniform) and :math:`a`
     """
+    pvals = np.clip(np.nan_to_num(
+        np.asarray(pvals, dtype=float), nan=1.), 1e-300, 1.)
     logp = np.log(pvals)
 
     def nll(theta):
@@ -50,7 +54,8 @@ def bum_fit(pvals: np.ndarray) -> Tuple[float, float]:
     return float(lam), float(a)
 
 
-def bum_scores(pvals: Dict[str, float], fdr: float = .05) -> Dict[str, float]:
+def bum_scores(pvals: Dict[str, float], fdr: float = .05,
+               params: Tuple[float, float] = None) -> Dict[str, float]:
     r"""BUM log-likelihood node scores (Dittrich et al. 2008)
 
     :math:`s(p) = (a - 1)(\log p - \log \tau)`, with :math:`\tau` the
@@ -64,6 +69,11 @@ def bum_scores(pvals: Dict[str, float], fdr: float = .05) -> Dict[str, float]:
     fdr : float, 0.05
         FDR level setting the zero point of the scores. Lower values give
         fewer positive nodes and smaller modules.
+    params : Tuple[float, float], optional
+        BUM fit (:math:`\lambda`, :math:`a`) to use instead of fitting
+        `pvals`, e.g. the fit of the observed data for permutation nulls.
+        The factor :math:`a - 1` is common to all nodes, so module choice
+        and module rankings depend on the fit only through :math:`\tau`.
 
     Returns
     -------
@@ -73,7 +83,7 @@ def bum_scores(pvals: Dict[str, float], fdr: float = .05) -> Dict[str, float]:
     nodes = list(pvals)
     p = np.array([pvals[n] for n in nodes], dtype=float)
     p = np.clip(np.nan_to_num(p, nan=1.), 1e-300, 1.)
-    lam, a = bum_fit(p)
+    lam, a = bum_fit(p) if params is None else params
     pi = lam + (1 - lam) * a
     # FDR(tau) = pi tau / (lam tau + (1 - lam) tau^a) = fdr
     with np.errstate(divide="ignore", invalid="ignore"):

@@ -15,7 +15,7 @@ from pymantra.statics import NODE_TYPE_NAMES, EDGE_BY_NODE_TYPE
 from pymantra.network.exceptions import GraphComponentError
 
 from .LSO.lso import LocalSearchOptimization, reaction_graph_extraction
-from .module_scores import bum_scores, node_pvalues, size_null
+from .module_scores import bum_fit, bum_scores, node_pvalues, size_null
 
 
 _REACTION_EDGE = "REACTION_REACTION"
@@ -936,7 +936,8 @@ class MetaboliteLocalSearch(LocalSearch):
         passed to the constructor
     """
     __slots__ = ["reaction_edges", "_objective", "_bum_args",
-                 "_score_graph", "_objectives_for", "_node_scores"]
+                 "_score_graph", "_objectives_for", "_node_scores",
+                 "_bum_fit"]
 
     reaction_edges: set
 
@@ -945,7 +946,9 @@ class MetaboliteLocalSearch(LocalSearch):
         l_min: int, l_max: int, max_iter: int, p: float = 2,
         objective_function="ld_reactions",
         is_reaction_graph: bool = False, fdr: float = .05,
-        size_calibration: bool = True, n_size_samples: int = 1000, **kwargs
+        size_calibration: bool = True, n_size_samples: int = 1000,
+        bum_params: Tuple[float, float] = None,
+        node_scores: Dict[str, float] = None, **kwargs
     ):
         """Initialize a MetaboliteLocalSearch object
 
@@ -999,6 +1002,13 @@ class MetaboliteLocalSearch(LocalSearch):
             the raw sum
         n_size_samples : int, 1000
             Only "bum": random connected subgraphs for the size null
+        bum_params : Tuple[float, float], optional
+            Only "bum": BUM fit (lambda, a) used instead of fitting the
+            node p-values, e.g. the observed data's fit for permutation
+            nulls (see :py:func:`module_scores.bum_scores`)
+        node_scores : Dict[str, float], optional
+            Only "bum": node scores used as given instead of computing
+            them from the data (e.g. permuted scores for a topology null)
         kwargs
             Keyword arguments to pass to :class:LocalSearchOptimization`.
             Note that "min_reactions" is automatically set to `l_min`, passing
@@ -1006,7 +1016,10 @@ class MetaboliteLocalSearch(LocalSearch):
         """
         self._objective = objective_function
         self._bum_args = {"fdr": fdr, "size_calibration": size_calibration,
-                          "n_size_samples": n_size_samples}
+                          "n_size_samples": n_size_samples,
+                          "bum_params": bum_params,
+                          "node_scores": node_scores}
+        self._bum_fit = None
         self._objectives_for = None
         self._node_scores = {}
         cpp_objective = "precomputed_sum" if objective_function == "bum" \
@@ -1110,8 +1123,13 @@ class MetaboliteLocalSearch(LocalSearch):
         groups = tuple(groups)
         if groups == self._objectives_for:
             return
-        scores = bum_scores(node_pvalues(vec_data, groups),
-                            fdr=self._bum_args["fdr"])
+        scores = self._bum_args["node_scores"]
+        if scores is None:
+            pvals = node_pvalues(vec_data, groups)
+            self._bum_fit = self._bum_args["bum_params"] or bum_fit(
+                np.array(list(pvals.values()), dtype=float))
+            scores = bum_scores(pvals, fdr=self._bum_args["fdr"],
+                                params=self._bum_fit)
         self._node_scores = scores
         self.lso.set_objectives(scores)
         if self._bum_args["size_calibration"]:
@@ -1129,6 +1147,12 @@ class MetaboliteLocalSearch(LocalSearch):
     def node_scores(self) -> Dict[str, float]:
         """BUM node scores of the last search ("bum" objective only)"""
         return dict(self._node_scores)
+
+    @property
+    def bum_params(self) -> Tuple[float, float]:
+        """BUM fit (lambda, a) of the last search, None if node scores
+        were given ("bum" objective only)"""
+        return self._bum_fit
 
     def _set_seed(self, seed_size: int, seed_options: Set[str]):
         # summed log-likelihood scores: noise nodes are all negative, so a
