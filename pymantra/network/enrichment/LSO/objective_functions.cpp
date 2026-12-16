@@ -1,4 +1,5 @@
 #include <cmath>
+#include <limits>
 #include <iostream>
 
 #include <boost/format.hpp>
@@ -188,7 +189,37 @@ void set_reaction_ld_objectives(vector<string>& groups, Graph& graph) {
 
 
 void precomputed_objectives(vector<string>& groups, Graph& graph) {
-    // NOTE: this is just a placeholder for implementation simplicity
+    // NOTE: node objectives are set from python (LocalSearch::set_objectives_py)
+}
+
+
+/**
+ * Sum of the (precomputed) node objectives of a subnetwork, e.g.
+ * beta-uniform-mixture log-likelihood scores, which are negative for
+ * noise nodes, so the solution size follows from the data.
+ *
+ * If the graph carries size null tables (graph_props) the sum is returned
+ * as a z-score against random connected subgraphs of the same size:
+ * \f$ (\sum_{v \in S} o_v - \mu_{|S|}) / \sigma_{|S|} \f$. Sizes beyond
+ * the table use its last entry.
+ *
+ * @param p unused, for signature compatibility
+ */
+double summed_objectives(
+    vector<string>& groups, Graph& graph,
+    vertex_subgraph& subnetwork, float p
+) {
+    // node scores can be negative, so an empty set must never win
+    if (subnetwork.empty()) return -std::numeric_limits<double>::infinity();
+    double sum = 0.;
+    for (auto v_idx : subnetwork)
+        sum += graph[boost::vertex(vertex_index_t(v_idx), graph)].objective;
+    const graph_props& props = graph[boost::graph_bundle];
+    if (props.size_mean.empty()) return sum;
+    size_t k = std::min(subnetwork.size(), props.size_mean.size() - 1);
+    double sd = props.size_sd[k];
+    if (!(sd > 0.)) return sum - props.size_mean[k];
+    return (sum - props.size_mean[k]) / sd;
 }
 
 

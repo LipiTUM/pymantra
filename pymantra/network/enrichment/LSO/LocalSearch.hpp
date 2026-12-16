@@ -5,7 +5,9 @@
 #define PY_SSIZE_T_CLEAN
 
 
+#include <cstdint>
 #include <functional>
+#include <random>
 #include <list>
 #include <utility>
 #include <vector>
@@ -36,8 +38,12 @@ public:
     vector<double> score_progression;
     bool converged{};
     vector<vertex_subgraph> solutions;
+    // order-independent hashes of `solutions`: `solution_used` only scans
+    // `solutions` on a hash hit
+    unordered_set<uint64_t> solution_hashes;
     vector<Action> action_progression;
     vertex_subgraph seed{};
+    std::mt19937 rng{std::random_device{}()};
 
     bool precompute_objectives{};
     objective_precompute precompute{};
@@ -159,6 +165,12 @@ public:
     void run_local_search(vector<string> &groups, int n_threads = 1);
 
     /**
+     * Seed the random number generator used for seed generation and
+     * simulated annealing
+     */
+    void set_rng_seed(unsigned rng_seed);
+
+    /**
      * Set the initial local search optimization seed
      */
     void set_seed(vertex_subgraph seed_);
@@ -203,6 +215,22 @@ public:
     void set_lp_norm(float p);
 
     void precompute_objectives_py(vector<string>& groups);
+
+    /**
+     * Set node objectives from python (objective functions 4 and 5)
+     *
+     * @param objectives python dictionary node name -> objective
+     */
+    void set_objectives_py(PyObject* objectives);
+
+    /**
+     * Set the size null tables for the size-calibrated summed objective
+     * (objective function 5). Empty vectors switch calibration off.
+     *
+     * @param mean null mean of the summed objective per subgraph size
+     * @param sd null standard deviation per subgraph size
+     */
+    void set_size_null(vector<double> &mean, vector<double> &sd);
     PyObject *get_objective_values();
 
     /**
@@ -258,7 +286,7 @@ private:
      *
      * @return subset of this->graph containing only the vertices and all connections between them
      */
-    Graph subgraph_from_vertices(vertex_subgraph& vertices);
+    Graph subgraph_from_vertices(const vertex_subgraph& vertices);
 
     /**
      * Find all articulation points in a (sub)graph.
@@ -269,7 +297,7 @@ private:
      *
      * @return list of vertices to be excluded from deletion
      */
-    unordered_set<size_t> find_articulation_points(vertex_subgraph& vertices);
+    unordered_set<size_t> find_articulation_points(const vertex_subgraph& vertices);
 
     /**
      * Generate a random subgraph of a given size (compliant with min_reactions) by doing a
@@ -289,7 +317,7 @@ private:
      *
      * @return unordered set of first order neighbours
      */
-    unordered_set<size_t> one_hop_neighbours(vertex_subgraph& curr_solution);
+    unordered_set<size_t> one_hop_neighbours(const vertex_subgraph& curr_solution);
 
     /**
      * Update the currently best found solution
@@ -317,11 +345,12 @@ private:
      * @param neighbours directly neighbouring nodes of the current solution
      * @param best_solution optimal solution for the current iteration
      * @param moved whether a valid move was already found in this iteration
+     * @param curr_reactions number of reactions in `curr_solution`
      *
      * @return whether a valid was taken of previously found in this iteration
      */
     bool score_insertions(vector<string> &groups, vertex_subgraph curr_solution, unordered_set<size_t> &neighbours,
-                          BestAction &best_solution, bool moved);
+                          BestAction &best_solution, bool moved, unsigned curr_reactions);
 
     /**
      * Score the change of the objective function for any possible deletions. This function is
@@ -336,7 +365,7 @@ private:
      * @return vector of all valid actions in decreasing objective score order
      */
     vector<BestAction>
-    score_insertions(vector<string> &groups, vertex_subgraph &curr_solution, unordered_set<size_t> &neighbours,
+    score_insertions(vector<string> &groups, const vertex_subgraph &curr_solution, unordered_set<size_t> &neighbours,
                      int threads, unsigned n_reactions);
 
     /**
@@ -347,10 +376,12 @@ private:
      * @param curr_solution current solution as a vertex subgraph
      * @param best_solution optimal solution for the current iteration
      * @param moved whether a valid move was already found in this iteration
+     * @param curr_reactions number of reactions in `curr_solution`
      *
      * @return whether a valid was taken of previously found in this iteration
      */
-    bool score_deletions(vector<string> &groups, vertex_subgraph curr_solution, BestAction &best_solution, bool moved);
+    bool score_deletions(vector<string> &groups, vertex_subgraph curr_solution, BestAction &best_solution,
+                         bool moved, unsigned curr_reactions);
 
     /**
      * Score the change of the objective function for any
@@ -365,7 +396,15 @@ private:
      * @return vector of all valid actions in decreasing objective score order
      */
     vector<BestAction>
-    score_deletions(vector<string> &groups, vertex_subgraph curr_solution, int threads, unsigned n_reactions);
+    score_deletions(vector<string> &groups, const vertex_subgraph &curr_solution, int threads, unsigned n_reactions);
+
+    /**
+     * Same as `score_substitutions`, but connectivity is checked for every
+     * candidate (used for objectives that are not a plain sum of node scores)
+     */
+    bool score_substitutions_plain(vector<string> &groups, vertex_subgraph curr_solution,
+                                   unordered_set<size_t> &neighbours, BestAction &best_solution,
+                                   bool moved, unsigned curr_reactions);
 
     /**
      * Score the change of the objective function for any
@@ -376,11 +415,12 @@ private:
      * @param neighbours directly neighbouring nodes of the current solution
      * @param best_solution optimal solution for the current iteration
      * @param moved whether a valid move was already found in this iteration
+     * @param curr_reactions number of reactions in `curr_solution`
      *
      * @return whether a valid was taken of previously found in this iteration
      */
     bool score_substitutions(vector<string> &groups, vertex_subgraph curr_solution, unordered_set<size_t> &neighbours,
-                             BestAction &best_solution, bool moved);
+                             BestAction &best_solution, bool moved, unsigned curr_reactions);
 
     /**
      * Score the change of the objective function for any
@@ -395,7 +435,7 @@ private:
      * @return vector of all valid actions in decreasing objective score order
      */
     vector<BestAction>
-    score_substitutions(vector<string>& groups, vertex_subgraph curr_solution, vertex_subgraph neighbours,
+    score_substitutions(vector<string>& groups, const vertex_subgraph &curr_solution, const vertex_subgraph &neighbours,
                         int threads, unsigned n_reactions);
 
     /**
@@ -405,7 +445,7 @@ private:
      *
      * @return whether the subgraph is connected or disconnected
      */
-    bool subgraph_is_connected(vertex_subgraph& vertices);
+    bool subgraph_is_connected(const vertex_subgraph& vertices);
 
     /**
      * Find the best local action based on a given objective function
@@ -432,7 +472,7 @@ private:
      *
      * @return best found action in the given iteration
      */
-    BestAction find_best_action(vector<string>& groups, BestAction curr_solution, int iter,
+    BestAction find_best_action(vector<string>& groups, const BestAction &curr_solution, int iter,
                                 double t, int threads);
 
     /**
@@ -443,11 +483,31 @@ private:
      * @param n_iter current iteration counter
      * @param t simulated annealing temperature
      */
-    void simulated_annealing(BestAction &best_solution, vertex_subgraph curr_solution,
+    void simulated_annealing(BestAction &best_solution, const vertex_subgraph &curr_solution,
                              int n_iter, double t);
 
     template<typename T>
-    static bool contains(unordered_set<T> set, T key);
+    static bool contains(const unordered_set<T> &set, const T &key);
+
+    /**
+     * Hash of a single vertex. The hash of a vertex set is the (wrapping)
+     * sum over its vertices, so it does not depend on the iteration order
+     * and can be updated in O(1) for an insertion or deletion.
+     */
+    static uint64_t vertex_hash(size_t vertex);
+
+    static uint64_t subgraph_hash(const vertex_subgraph &vertices);
+
+    /**
+     * Same as `solution_used(curr_solution)`, but with the hash of
+     * `curr_solution` already computed
+     */
+    bool solution_used(const vertex_subgraph& curr_solution, uint64_t hash) const;
+
+    /**
+     * Store a solution in `solutions` (and its hash)
+     */
+    void add_solution(const vertex_subgraph &solution_);
 
     /**
      * Check whether a given solution was used before

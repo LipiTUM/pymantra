@@ -40,12 +40,17 @@ Edge tuple_to_edge(PyObject *tuple) {
 }
 
 PyObject *dict_get(PyObject *dict, string* key) {
-    PyObject *elem = PyDict_GetItem(dict, PyUnicode_FromString(key->c_str()));
+    PyObject *pykey = PyUnicode_FromString(key->c_str());
+    PyObject *elem = PyDict_GetItem(dict, pykey);  // borrowed
+    Py_DECREF(pykey);
     return elem;
 }
 
 string dict_get_str(PyObject *dict, string* key) {
-    return PyBytes_AsString(PyDict_GetItem(dict, PyUnicode_FromString(key->c_str())));
+    PyObject *pykey = PyUnicode_FromString(key->c_str());
+    string out = PyBytes_AsString(PyDict_GetItem(dict, pykey));
+    Py_DECREF(pykey);
+    return out;
 }
 
 

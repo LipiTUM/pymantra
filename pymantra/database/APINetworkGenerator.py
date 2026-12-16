@@ -71,14 +71,14 @@ class APINetworkGenerator:
 
     url: str
 
-    def __init__(self, base_url: str = "https://exbio.wzw.tum.de/pymantradb"):
+    def __init__(self, base_url: str = "https://mantra.ciobio.io/api"):
         """Initialize a new APINetworkGenerator instance
 
         Initialize a new instance to run queries to the neo4j mantra-db API.
 
         Parameters
         ----------
-        base_url: str, https://exbio.wzw.tum.de/pymantradb
+        base_url: str, https://mantra.ciobio.io/api
             Set the root URL where the server is located
         """
         # local API requires different setting to allow for connections

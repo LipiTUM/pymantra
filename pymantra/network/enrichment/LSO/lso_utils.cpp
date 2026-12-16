@@ -33,6 +33,6 @@ bool BestAction::operator==(const BestAction &a) const {
     return this->score == a.score;
 }
 
-bool action_greater(BestAction &a, BestAction &b) {
+bool action_greater(const BestAction &a, const BestAction &b) {
     return a.score > b.score;
 }

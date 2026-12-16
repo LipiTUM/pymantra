@@ -17,7 +17,8 @@ _OBJECTIVE_FUNCTIONS = {
     "ld_reactions": 1,
     "reaction_microbiome": 2,
     "reaction_transcriptome": 3,
-    "precomputed_objectives": 4
+    "precomputed_objectives": 4,
+    "precomputed_sum": 5
 }
 
 
@@ -81,6 +82,12 @@ cdef class LocalSearchOptimization:
 
     cdef LocalSearch* lso
     groups: set
+
+    def __dealloc__(self):
+        # free the C++ object allocated in __cinit__ (it holds the whole
+        # graph; without this every local search leaks it)
+        if self.lso != NULL:
+            del self.lso
 
     def __cinit__(
         self, network: nx.Graph, temp: float, delta_min: float, l_min: int,
@@ -194,8 +201,12 @@ cdef class LocalSearchOptimization:
             if the (sub)optimal results has not been found
         objective_function : str
             Which objective functions to use. Possible options are currently:
-            "ld_reactions", "reaction_microbiome", "reaction_gene" and
-            "precomputed_objectives"
+            "ld_reactions", "reaction_microbiome", "reaction_gene",
+            "precomputed_objectives" (node objectives from
+            :meth:`set_objectives`, aggregated as for "ld_reactions") and
+            "precomputed_sum" (sum of node objectives from
+            :meth:`set_objectives`, size-calibrated with
+            :meth:`set_size_null`)
         min_reactions : int
             Minimum number of reactions to be contained in the solution.
             This has no effect for metabolomics-only experiments.
@@ -271,6 +282,9 @@ cdef class LocalSearchOptimization:
 
         return subgraph, score, converged
 
+    def set_rng_seed(self, rng_seed):
+        self.lso.set_rng_seed(rng_seed)
+
     def set_seed(self, seed, seed_size=None):
         if seed_size is None:
             if not isinstance(seed, set) and not isinstance(seed, list):
@@ -278,6 +292,7 @@ cdef class LocalSearchOptimization:
                     "'seed_size' must be set when 'seed' is empty"
                 )
             self.lso.set_seed_py(seed)
+            return
         elif seed_size < self.lso.get_lmin():
             warnings.warn(
                 "'seed_size' is smaller than l_min. The generated "
@@ -289,6 +304,19 @@ cdef class LocalSearchOptimization:
 
     def score_progression(self):
         return self.lso.get_score_progression()
+
+    def set_objectives(self, objectives: dict):
+        """Set node objectives (name -> float), used by the objective
+        functions 'precomputed_objectives' and 'precomputed_sum'"""
+        self.lso.set_objectives_py(
+            {str(k): float(v) for k, v in objectives.items()})
+
+    def set_size_null(self, mean, sd):
+        """Null mean and SD of the summed objective per subgraph size
+        ('precomputed_sum'); empty sequences switch calibration off"""
+        cdef vector[double] mean_vec = [float(x) for x in mean]
+        cdef vector[double] sd_vec = [float(x) for x in sd]
+        self.lso.set_size_null(mean_vec, sd_vec)
 
     def precompute(self, groups):
         if len(groups) != 2:

@@ -1,11 +1,10 @@
+from typing import List, Tuple, Union
+
 import numpy as np
-from typing import Union, List, Tuple
 
 
 def filter_zero_fractions(
-    data: np.ndarray,
-    thresh: float = .5,
-    return_data: bool = False
+    data: np.ndarray, thresh: float = 0.5, return_data: bool = False
 ) -> Union[np.ndarray, List[int]]:
     """Filter features by sparsity
 
@@ -35,9 +34,9 @@ def filter_zero_fractions(
 
 def impute_metabolites(
     data: np.ndarray,
-    frac: float = 2.,
+    frac: float = 2.0,
     inplace: bool = False,
-    return_mins: bool = False
+    return_mins: bool = False,
 ) -> Union[None, np.ndarray, Tuple[np.ndarray, np.ndarray]]:
     """Impute metabolites by a fraction of the feature-wise minimum
 
@@ -60,9 +59,7 @@ def impute_metabolites(
         row-wise imputation values if `return_mins` is True
     """
     if np.any(np.isnan(data)):
-        raise ValueError(
-            "No nan values are allowed in 'data'"
-        )
+        raise ValueError("No nan values are allowed in 'data'")
     min_vals = np.zeros(data.shape[0])
     if inplace:
         for i in np.arange(data.shape[0]):
@@ -77,7 +74,7 @@ def impute_metabolites(
         data_ = data.copy()
         for i in np.arange(data.shape[0]):
             zero_mask = data[i, :] == 0
-            min_i = np.min(data[i, ~zero_mask])/frac
+            min_i = np.min(data[i, ~zero_mask]) / frac
             if np.any(zero_mask):
                 data_[i, zero_mask] = min_i
             min_vals[i] = min_i
@@ -97,7 +94,7 @@ def impute_relative(
     data: np.ndarray,
     inplace: bool = False,
     total_min: float = None,
-    return_min: bool = False
+    return_min: bool = False,
 ) -> Union[None, np.ndarray, float, Tuple[np.ndarray, float]]:
     """Perform relative imputation
 
@@ -133,15 +130,14 @@ def impute_relative(
     else:
         imputed = data.copy()
         for i in np.arange(data.shape[1]):
-            imputed[imputed[:, i] == 0, i] = total_min/zero_vals[i]
+            imputed[imputed[:, i] == 0, i] = total_min / zero_vals[i]
         if return_min:
             return imputed.astype(np.float64), total_min
         return imputed.astype(np.float64)
 
 
 def quotient_normalise(
-    data: np.ndarray,
-    return_dilutions: bool = False
+    data: np.ndarray, return_dilutions: bool = False
 ) -> Union[np.ndarray, Tuple[np.ndarray, np.ndarray]]:
     """Perform quotient normalisation
 
@@ -161,12 +157,10 @@ def quotient_normalise(
     # feature-wise median
     ref = np.nanmedian(data, axis=1)
     # dilution factors
-    dilutions = np.empty(data.shape[1], dtype=np.float64)
-    normed = np.empty(data.shape, dtype=np.float64)
-    for i in np.arange(data.shape[1]):
-        dilutions[i] = np.nanmedian(data[:, i]/ref)
-        # applying dilutions
-        normed[:, i] = data[:, i]/dilutions[i]
+    dilutions = np.nanmedian(data.T / ref, axis=1)
+    # normalized data
+    normed = data / dilutions
+
     if return_dilutions:
         return normed, dilutions
     return normed
@@ -196,9 +190,7 @@ def generalised_log(data: np.ndarray, epsilon: float = 1e-5) -> np.ndarray:
     np.ndarray
         log-transformed data
     """
-    return np.log2(
-        (data + np.power(np.power(data, 10) + epsilon**10, 1/10)) / 2
-    )
+    return np.log2((data + np.power(np.power(data, 10) + epsilon**10, 1 / 10)) / 2)
 
 
 def scale_z_scores(data: np.ndarray, omit_nan: bool = True):

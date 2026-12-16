@@ -20,9 +20,15 @@ colours = {
 
 # setting up argument parser
 parser = CommandLineParser()
+parser.add_argument(
+    "--score", choices=["coupling", "shift"], default=None,
+    help="Label-free reaction score (statistic 'correlation'); outputs are "
+    "suffixed with it. Default: the published linear-model pipeline.")
 
 parser.parse_args()
 correction = parser.get_arg("multipletest")
+score = parser.get_arg("score")
+suffix = f"_{score}" if score else ""
 
 # loading data
 base_folder = "Metabolome"
@@ -85,13 +91,17 @@ plot_directed_graph(
     graph, ax=axes[0, 0], font_size=5, show_labels=False, edge_width=.5)
 
 # compute and add reaction estimates
-res_file = os.path.join(base_folder, "residuals.csv")
+res_file = os.path.join(base_folder, f"residuals{suffix}.csv")
 if os.path.exists(res_file):
     residuals = pd.read_csv(res_file, index_col=0)
+elif score:
+    residuals = compute_reaction_estimates(
+        graph, metabolite_data.T, statistic="correlation", score=score)
+    residuals.to_csv(res_file)
 else:
     residuals = compute_reaction_estimates(
-        graph, metabolite_data.T, sample_groups, control_group="Control",
-        verbose=True, recompute_non_passing=True
+        graph, metabolite_data.T, sample_groups, statistic="expl_var",
+        control_group="Control", verbose=True, recompute_non_passing=True
     )
     residuals.to_csv(res_file)
 
@@ -100,13 +110,13 @@ add_reaction_estimates(graph, sample_groups, residuals)
 # plotting PCA for original metabolomics and residual data
 residual_pca(
     metabolite_data, residuals, sample_groups,
-    os.path.join(base_folder, "residual_pca.pdf"),
+    os.path.join(base_folder, f"residual_pca{suffix}.pdf"),
     plot=(fig, axes[1, :]), pca_kwargs={"cmap": colours}
 )
 
 # plotting p-values for residuals
 res_qvals = residual_analysis(
-    residuals, sample_groups, os.path.join(base_folder, "residual"),
+    residuals, sample_groups, os.path.join(base_folder, f"residual{suffix}"),
     correction, plot=(fig, axes[0, 1]),
     violin_args={"palette": colours, "drop_legend": True,
                  "plot_significant_features": True},
@@ -140,12 +150,13 @@ node_df.to_csv("Supplement/reaction_information.csv")
 
 # TODO: include *all* reactions
 cols_oi = ["Formula", "Description", "ReconMap3ID", "ReactomeID", "KeggID"]
-node_df.loc[res_qvals.index, cols_oi].to_csv("Supplement/residual_table.csv")
+node_df.loc[res_qvals.index, cols_oi].to_csv(
+    f"Supplement/residual_table{suffix}.csv")
 
 # adding subplot annotation (a-d)
 annotate_subplots(axes[0, 0], axes[1, 0], axes[1, 1], axes[0, 1])
 
-fig.savefig("Figures/MetabolomeFigure.pdf")
+fig.savefig(f"Figures/MetabolomeFigure{suffix}.pdf")
 plt.close(fig)
 
 # supplementary figures
@@ -159,7 +170,7 @@ subgraph = sorted(nx.connected_components(
 plot_undirected_graph(graph.subgraph(subgraph), ax=ax)
 
 plt.tight_layout()
-fig.savefig(os.path.join("Supplement", "SignificantNetwork.pdf"))
+fig.savefig(os.path.join("Supplement", f"SignificantNetwork{suffix}.pdf"))
 
 fig, ax = plt.subplots(figsize=(16, 9))
 plot_directed_graph(graph, ax=ax, show_labels=False)

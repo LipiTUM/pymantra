@@ -79,12 +79,12 @@ For automated testing, we use [pytest](https://docs.pytest.org/en/7.2.x/).
 Simply running
 
 ```bash
-python -m pytest
+uv run pytest
 ```
 
 in the base folder of this repository will automatically find run all tests
 in the 'test' folder, as long as their file names start or end with 'test'.
-After installing the package the command can be shortened to `pytest`.
+Inside an activated `uv` environment the command can be shortened to `pytest`.
 It is also possible to run individual files. For most IDEs there also exists
 a pytest integration.
 

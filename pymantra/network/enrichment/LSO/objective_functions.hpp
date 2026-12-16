@@ -29,6 +29,7 @@ void set_reaction_ld_objectives(vector<string>&, Graph&);
 double reaction_dysregulation(vector<string>&, Graph&, vertex_subgraph&, float p);
 
 void precomputed_objectives(vector<string>&, Graph&);
+double summed_objectives(vector<string>&, Graph&, vertex_subgraph&, float p);
 
 // multi-omics
 vector<double> residual_zscores(vector<double>&, vector<double>&);

@@ -375,7 +375,7 @@ def plot_correlation_averages(
     >>> metabolite_data, microbiome_data, sample_groups, graph = \
     ...     example_multiomics_enrichment_data()
     >>> residuals = \
-    ...     compute_reaction_estimates(graph, metabolite_data, sample_groups)
+    ...     compute_reaction_estimates(graph, metabolite_data)
     >>> corrs, pvals = compute_multiomics_associations(
     ...     residuals, microbiome_data, sample_groups, comparison=("0", "1"))
     >>> diff_associations, clust_map = plot_correlation_averages(
@@ -463,7 +463,7 @@ def plot_correlation_differences(
     >>> metabolite_data, microbiome_data, sample_groups, graph = \
     ...     example_multiomics_enrichment_data()
     >>> residuals = \
-    ...     compute_reaction_estimates(graph, metabolite_data, sample_groups)
+    ...     compute_reaction_estimates(graph, metabolite_data)
     >>> corrs, pvals = compute_multiomics_associations(
     ...     residuals, microbiome_data, sample_groups, comparison=("0", "1"))
     >>> diff_associations, clust_map = plot_correlation_differences(
@@ -530,7 +530,7 @@ def plot_reaction_association(
     >>> metabolite_data, microbiome_data, sample_groups, graph = \
     ...     example_multiomics_enrichment_data()
     >>> residuals = \
-    ...     compute_reaction_estimates(graph, metabolite_data, sample_groups)
+    ...     compute_reaction_estimates(graph, metabolite_data)
     >>> corrs, pvals = compute_multiomics_associations(
     ...     residuals, microbiome_data, sample_groups, comparison=("0", "1"))
     >>> diff_associations, clust_map = plot_correlation_differences(
@@ -687,7 +687,7 @@ def residual_violinplot(
     >>> metabolite_data, microbiome_data, sample_groups, graph = \
     ...     example_multiomics_enrichment_data()
     >>> residuals = \
-    ...     compute_reaction_estimates(graph, metabolite_data, sample_groups)
+    ...     compute_reaction_estimates(graph, metabolite_data)
     >>> residual_violinplot(residuals, sample_groups)
     """
     # refactoring residuals data into long-format with group annotation

@@ -118,6 +118,13 @@ void LocalSearch::construct_params(
             this-> precompute = precomputed_objectives;
             this->multi_omics = false;
             break;
+        case 5:
+            // node objectives and size null tables are set from python
+            this->objective_function = summed_objectives;
+            this->precompute_objectives = false;
+            this->precompute = precomputed_objectives;
+            this->multi_omics = false;
+            break;
         default:
             throw InvalidObjectiveFunction(
                     "Only the following objective functions are allowed:\n"
@@ -150,23 +157,54 @@ void LocalSearch::construct_params(
 
 
 template<typename T>
-bool LocalSearch::contains(unordered_set<T> set, T key) {
+bool LocalSearch::contains(const unordered_set<T> &set, const T &key) {
     return set.find(key) != set.end();
 }
 
 
-bool LocalSearch::solution_used(const vertex_subgraph& curr_solution) const {
+uint64_t LocalSearch::vertex_hash(size_t vertex) {
+    // splitmix64 finalizer
+    uint64_t z = static_cast<uint64_t>(vertex) + 0x9e3779b97f4a7c15ULL;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+}
+
+
+uint64_t LocalSearch::subgraph_hash(const vertex_subgraph &vertices) {
+    uint64_t hash = 0;
+    for (auto v : vertices) hash += vertex_hash(v);
+    return hash;
+}
+
+
+bool LocalSearch::solution_used(const vertex_subgraph& curr_solution, uint64_t hash) const {
+    // a miss is certain; on a hit the sets are compared, so collisions
+    // cannot produce a false positive
+    if (solution_hashes.find(hash) == solution_hashes.end()) return false;
     return any_of(
-        solutions, [curr_solution](const vertex_subgraph& solution_) {
-            // return subgraphs_equal(solution_, curr_solution);
+        solutions, [&curr_solution](const vertex_subgraph& solution_) {
             return solution_ == curr_solution;
         }
     );
 }
 
 
-Graph LocalSearch::subgraph_from_vertices(vertex_subgraph &vertices) {
-    Graph g;
+bool LocalSearch::solution_used(const vertex_subgraph& curr_solution) const {
+    return solution_used(curr_solution, subgraph_hash(curr_solution));
+}
+
+
+void LocalSearch::add_solution(const vertex_subgraph &solution_) {
+    solutions.push_back(solution_);
+    solution_hashes.insert(subgraph_hash(solution_));
+}
+
+
+Graph LocalSearch::subgraph_from_vertices(const vertex_subgraph &vertices) {
+    // sized up front: add_edge alone drops isolated vertices with the highest
+    // index, which then count as connected
+    Graph g(vertices.size());
     unordered_map<size_t, size_t> v_map;
     size_t i = 0;
     for (auto v : vertices) {
@@ -178,8 +216,8 @@ Graph LocalSearch::subgraph_from_vertices(vertex_subgraph &vertices) {
     for (auto v : vertices) {
         vi = v_map[v];
         for (auto neighbour : boost::make_iterator_range(boost::adjacent_vertices(v, graph))) {
-            ni = v_map[neighbour];
-            if (contains(vertices, neighbour)) {
+            if (contains(vertices, (size_t) neighbour)) {
+                ni = v_map[neighbour];
                 if (vi < ni) {
                     // NOTE: we only work with an undirected graph, hence
                     //       should avoid parallel edges => produces un
@@ -194,7 +232,7 @@ Graph LocalSearch::subgraph_from_vertices(vertex_subgraph &vertices) {
 }
 
 
-unordered_set<size_t> LocalSearch::find_articulation_points(vertex_subgraph& vertices) {
+unordered_set<size_t> LocalSearch::find_articulation_points(const vertex_subgraph& vertices) {
     unordered_set<size_t> articulation_points;
     // TODO: is it more efficient to have an own implementation e.g.:
     // based on https://www.geeksforgeeks.org/articulation-points-or-cut-vertices-in-a-graph/
@@ -206,6 +244,11 @@ unordered_set<size_t> LocalSearch::find_articulation_points(vertex_subgraph& ver
         art_points.insert(art_point);
     }
     return art_points;
+}
+
+
+void LocalSearch::set_rng_seed(unsigned rng_seed) {
+    rng.seed(rng_seed);
 }
 
 
@@ -275,7 +318,7 @@ void LocalSearch::set_seed(size_t seed_size) {
     for (unsigned i = 0; i < boost::num_vertices(graph); ++i) {
         seeds[i] = i;
     }
-    std::shuffle(seeds.begin(), seeds.end(), std::mt19937(std::random_device()()));
+    std::shuffle(seeds.begin(), seeds.end(), rng);
 
     // TODO: choose the biggest connected component
     for (auto seed_ : seeds) {
@@ -300,12 +343,16 @@ void LocalSearch::set_seed_py(PyObject* seed_init) {
         PyObject *pyvertex = PyIter_Next(iter);
         while (pyvertex != nullptr) {
             vertex = PyLong_AsLong(pyvertex);
+            Py_DECREF(pyvertex);
             if (PyErr_Occurred()) {
                 PyErr_Clear();
+                Py_DECREF(iter);
                 throw PyObjectType("All objects in the seed must be python integers");
             }
             seed_.insert(vertex);
+            pyvertex = PyIter_Next(iter);
         }
+        Py_DECREF(iter);
     } else {
         throw PyObjectType("`seed_init` must a list or a set");
     }
@@ -320,7 +367,6 @@ void LocalSearch::set_seed_py(const string& seed_init, size_t seed_size) {
     //     throw PyObjectType("seed_init must be a python string in utf-8 encoding");
     // }
     // we initialize a seed in case the given seed is not found in the graph
-    static std::mt19937 rng { std::random_device{}() };
     boost::graph_traits<Graph>::vertex_descriptor seed_ = boost::random_vertex(graph, rng);
     vertex_index_t seed_idx = graph[seed_].index;
     for (auto vertex : boost::make_iterator_range(boost::vertices(graph))) {
@@ -332,10 +378,20 @@ void LocalSearch::set_seed_py(const string& seed_init, size_t seed_size) {
     }
     // we initialize every node with an index property => warning can be ignored
     seed = random_walk_subgraph(seed_idx, seed_size);
+    // the walk can dead-end (-> solution < l_min): retry from random
+    // start nodes, keeping the short seed if none of size l_min exists
+    if (seed.size() < l_min) {
+        vertex_subgraph short_seed = seed;
+        try {
+            set_seed(l_min);
+        } catch (const std::runtime_error&) {
+            seed = short_seed;
+        }
+    }
 }
 
 
-bool LocalSearch::subgraph_is_connected(vertex_subgraph& vertices) {
+bool LocalSearch::subgraph_is_connected(const vertex_subgraph& vertices) {
     Graph subgraph = subgraph_from_vertices(vertices);
     // get all vertices of the subgraph
     vector<int> vertex_vector(vertices.size());
@@ -354,7 +410,7 @@ bool LocalSearch::subgraph_is_connected(vertex_subgraph& vertices) {
 }
 
 
-unordered_set<size_t> LocalSearch::one_hop_neighbours(vertex_subgraph& curr_solution) {
+unordered_set<size_t> LocalSearch::one_hop_neighbours(const vertex_subgraph& curr_solution) {
     unordered_set<size_t> neighbours;
     std::pair<AdjacencyIter, AdjacencyIter> v_neighbours;
     AdjacencyIter neighbour, neighbour_end;
@@ -371,7 +427,7 @@ unordered_set<size_t> LocalSearch::one_hop_neighbours(vertex_subgraph& curr_solu
 
 
 void LocalSearch::simulated_annealing(
-        BestAction &best_solution, vertex_subgraph curr_solution, int n_iter, double t
+        BestAction &best_solution, const vertex_subgraph &curr_solution, int n_iter, double t
 ) {
     // In the first iteration we ignore SA
     if (n_iter > 0) {
@@ -389,18 +445,15 @@ void LocalSearch::simulated_annealing(
                 test_value = 0.;
 
             // draw at random from a uniform distribution over [0, 1)
-            std::random_device rd;
-            std::mt19937 gen(rd());
             std::uniform_real_distribution<double> dist(0., 1.);
-            double rand_val = dist(gen);
+            double rand_val = dist(rng);
 
             if (test_value < rand_val) {
                 // TODO: why does overriding not work properly here?
                 // random test failed => discarding the un-improved solution
                 best_solution.action = Action::no_move;
                 best_solution.score = score_progression[n_iter];
-                // can this assignment potentially blow up?
-                best_solution.solution = std::move(curr_solution);
+                best_solution.solution = curr_solution;
             } else {
                 // accept the solution, but mark it as a simulated annealing solution
                 best_solution.action = Action::simulated_annealing;
@@ -433,20 +486,21 @@ void LocalSearch::update_solution(
 
 bool LocalSearch::score_insertions(
     vector<string> &groups, vertex_subgraph curr_solution, unordered_set<size_t> &neighbours,
-    BestAction &best_solution, bool moved
+    BestAction &best_solution, bool moved, unsigned curr_reactions
 ) {
     double tmp_score;
+    const uint64_t base_hash = subgraph_hash(curr_solution);
     for (auto neighbour : neighbours) {
         // do insertion
         curr_solution.insert(neighbour);
         // score action and update if increased
-        if (!solution_used(curr_solution)) {
+        if (!solution_used(curr_solution, base_hash + vertex_hash(neighbour))) {
             tmp_score = objective_function(groups, graph, curr_solution, p_norm);
             if (tmp_score > best_solution.score) {
                 update_solution(
                     best_solution, tmp_score, Action::insertion,
                     curr_solution, (int) neighbour, -1,
-                    best_solution.n_reactions + (unsigned)(graph[neighbour].type == "reaction")
+                    curr_reactions + (unsigned)(graph[neighbour].type == "reaction")
                 );
                 moved = true;
             }
@@ -460,20 +514,21 @@ bool LocalSearch::score_insertions(
 
 bool LocalSearch::score_deletions(
     vector<string> &groups, vertex_subgraph curr_solution, BestAction &best_solution,
-    bool moved
+    bool moved, unsigned curr_reactions
 ) {
     unordered_set<size_t> articulation_points = find_articulation_points(curr_solution);
+    const uint64_t base_hash = subgraph_hash(curr_solution);
     double tmp_score;
     vector<size_t> vertices;
     unsigned n_reactions;
     vertices.insert(vertices.end(), curr_solution.begin(), curr_solution.end());
     for (auto v : vertices) {
-        n_reactions = best_solution.n_reactions - (unsigned)(graph[v].type == "reaction");
+        n_reactions = curr_reactions - (unsigned)(graph[v].type == "reaction");
         // skip to next iteration if vertex is an articulation point
         if (!contains(articulation_points, (size_t)v) && (n_reactions >= min_reactions)) {
             // do deletion
             curr_solution.erase(v);
-            if (!solution_used(curr_solution)) {
+            if (!solution_used(curr_solution, base_hash - vertex_hash(v))) {
                 // score action and update if increased
                 tmp_score = objective_function(groups, graph, curr_solution, p_norm);
                 if (tmp_score > best_solution.score) {
@@ -494,31 +549,94 @@ bool LocalSearch::score_deletions(
 
 bool LocalSearch::score_substitutions(
     vector<string> &groups, vertex_subgraph curr_solution,
-    unordered_set<size_t> &neighbours, BestAction &best_solution, bool moved
+    unordered_set<size_t> &neighbours, BestAction &best_solution, bool moved,
+    unsigned curr_reactions
 ) {
     double tmp_score;
     vector<size_t> vertices;
     unsigned add_int, rem_int, n_reactions;
+    const uint64_t base_hash = subgraph_hash(curr_solution);
     vertices.insert(vertices.end(), curr_solution.begin(), curr_solution.end());
+
+    if (objective_function == summed_objectives) {
+        // The score of a substitution is cheap, the connectivity check
+        // (building the subgraph) is not. Score all candidates first and
+        // check connectivity best-first, which stops at the first valid
+        // one. The stable sort keeps the first of equal scores, so the
+        // chosen substitution is the same as when checking all of them.
+        struct Candidate {
+            double score;
+            size_t vertex, neighbour;
+            unsigned n_reactions;
+        };
+        vector<Candidate> candidates;
+        for (auto v : vertices) {
+            for (auto neighbour : neighbours) {
+                add_int = (unsigned)(graph[neighbour].type == "reaction");
+                rem_int = (unsigned)(graph[v].type == "reaction");
+                n_reactions = curr_reactions + add_int - rem_int;
+                if (n_reactions < min_reactions) continue;
+                curr_solution.insert(neighbour);
+                curr_solution.erase(v);
+                tmp_score = objective_function(groups, graph, curr_solution, p_norm);
+                curr_solution.erase(neighbour);
+                curr_solution.insert(v);
+                if (tmp_score > best_solution.score)
+                    candidates.push_back({tmp_score, v, neighbour, n_reactions});
+            }
+        }
+        std::stable_sort(
+            candidates.begin(), candidates.end(),
+            [](const Candidate &a, const Candidate &b) { return a.score > b.score; });
+        for (auto &c : candidates) {
+            // candidates are sorted: nothing below can beat the best score
+            if (!(c.score > best_solution.score)) break;
+            vertex_subgraph candidate = curr_solution;
+            candidate.insert(c.neighbour);
+            candidate.erase(c.vertex);
+            if (solution_used(candidate, base_hash + vertex_hash(c.neighbour) - vertex_hash(c.vertex)))
+                continue;
+            if (!subgraph_is_connected(candidate)) continue;
+            update_solution(
+                best_solution, c.score, Action::substitution, std::move(candidate),
+                (int) c.neighbour, (int) c.vertex, c.n_reactions
+            );
+            return true;
+        }
+        return moved;
+    }
+
+    return score_substitutions_plain(groups, curr_solution, neighbours, best_solution, moved, curr_reactions);
+}
+
+
+bool LocalSearch::score_substitutions_plain(
+    vector<string> &groups, vertex_subgraph curr_solution,
+    unordered_set<size_t> &neighbours, BestAction &best_solution, bool moved,
+    unsigned curr_reactions
+) {
+    double tmp_score;
+    vector<size_t> vertices;
+    unsigned add_int, rem_int, n_reactions;
+    const uint64_t base_hash = subgraph_hash(curr_solution);
+    vertices.insert(vertices.end(), curr_solution.begin(), curr_solution.end());
+
     // scored are all pairwise combinations of insertion and deletion
     for (auto v : vertices) {
         for (auto neighbour : neighbours) {
             add_int = (unsigned)(graph[neighbour].type == "reaction");
             rem_int = (unsigned)(graph[v].type == "reaction");
-            n_reactions = best_solution.n_reactions + add_int - rem_int;
+            n_reactions = curr_reactions + add_int - rem_int;
+            if (n_reactions < min_reactions) continue;
             // do substitution
             curr_solution.insert(neighbour);
             curr_solution.erase(v);
             // score action if resulting graph is connected
             // => this cannot be checked easily beforehand
             //    in contrast to deletion only action
-            bool connected, seen;
-            connected = subgraph_is_connected(curr_solution);
-            seen = solution_used(curr_solution);
-
-            // if (subgraph_is_connected(curr_solution) && !(solution_used(curr_solution)) &&
-            //         ((unsigned)n_reactions >= min_reactions)) {
-            if (connected && !seen && n_reactions >= min_reactions) {
+            // (the used-check is cheap, so it goes before the expensive one)
+            if (!solution_used(curr_solution, base_hash + vertex_hash(neighbour) - vertex_hash(v)) &&
+                    subgraph_is_connected(curr_solution)) {
                 tmp_score = objective_function(groups, graph, curr_solution, p_norm);
                 if (tmp_score > best_solution.score) {
                     update_solution(
@@ -539,13 +657,15 @@ bool LocalSearch::score_substitutions(
 
 BestAction LocalSearch::find_best_action(vector<string>& groups, BestAction &curr_solution,
                                          int n_iter, double t) {
+    // any scored move must win, also for objectives that can be negative
+    const double lowest = -numeric_limits<double>::infinity();
     BestAction best_solution;
     if (n_iter == 0)
         best_solution = BestAction(
-            0, Action::initial_seed, curr_solution.n_reactions);
+            lowest, Action::initial_seed, curr_solution.n_reactions);
     else
         best_solution = BestAction(
-            0, Action::no_move, curr_solution.n_reactions);
+            lowest, Action::no_move, curr_solution.n_reactions);
 
     unordered_set<size_t> neighbours = one_hop_neighbours(curr_solution.solution);
     bool moved = false;
@@ -553,11 +673,14 @@ BestAction LocalSearch::find_best_action(vector<string>& groups, BestAction &cur
     // a score better than the previous one is found
     // TODO: add in min_reaction criterion for multi-omics
     if (curr_solution.solution.size() < l_max)
-        moved = score_insertions(groups, curr_solution.solution, neighbours, best_solution, moved);
+        moved = score_insertions(groups, curr_solution.solution, neighbours, best_solution, moved,
+                                 curr_solution.n_reactions);
     if (curr_solution.solution.size() > l_min)
-        moved = score_deletions(groups, curr_solution.solution, best_solution, moved);
+        moved = score_deletions(groups, curr_solution.solution, best_solution, moved,
+                                curr_solution.n_reactions);
     // substitutions do not change the size of the solution
-    moved = score_substitutions(groups, curr_solution.solution, neighbours, best_solution, moved);
+    moved = score_substitutions(groups, curr_solution.solution, neighbours, best_solution, moved,
+                                curr_solution.n_reactions);
 
     if (!moved) {
         // this means no new solution found
@@ -566,6 +689,9 @@ BestAction LocalSearch::find_best_action(vector<string>& groups, BestAction &cur
 
     // apply simulated annealing
     simulated_annealing(best_solution, curr_solution.solution, n_iter, t);
+    // a rejected move keeps the current solution, hence its reaction count
+    if (best_solution.action == Action::no_move)
+        best_solution.n_reactions = curr_solution.n_reactions;
 
     return best_solution;
 }
@@ -579,7 +705,7 @@ BestAction LocalSearch::find_best_action(vector<string>& groups, BestAction &cur
 #ifdef USE_OPENMP
 
     vector<BestAction>
-    LocalSearch::score_insertions(vector<string> &groups, vertex_subgraph &curr_solution,
+    LocalSearch::score_insertions(vector<string> &groups, const vertex_subgraph &curr_solution,
                                   unordered_set<size_t> &neighbours, int threads,
                                   unsigned n_reactions) {
         // no neighbours => return
@@ -588,6 +714,7 @@ BestAction LocalSearch::find_best_action(vector<string>& groups, BestAction &cur
         vector<BestAction> actions;
         // shared variables
         vector<size_t> neighbour_vec(neighbours.begin(), neighbours.end());
+        const uint64_t base_hash = subgraph_hash(curr_solution);
         // private variables
         vertex_subgraph priv_solution = curr_solution;
         double score;
@@ -598,20 +725,20 @@ BestAction LocalSearch::find_best_action(vector<string>& groups, BestAction &cur
 
             #pragma omp for nowait
             for (size_t &i: neighbour_vec) {
-                // copy shared object to private
+                // the (cheap) used-check does not need the new solution
                 priv_solution = curr_solution;
                 priv_solution.insert(i);
 
-                if (!solution_used(priv_solution)) {
+                if (!solution_used(priv_solution, base_hash + vertex_hash(i))) {
 
                     score = objective_function(groups, graph, priv_solution, p_norm);
                     action = BestAction(
-                        score, priv_solution, Action::insertion, (int) i, -1,
+                        score, std::move(priv_solution), Action::insertion, (int) i, -1,
                         n_reactions + (int)(graph[i].type == "reaction")
                     );
 
                     #pragma omp critical
-                    actions.push_back(action);
+                    actions.push_back(std::move(action));
                 }
             }
         }
@@ -622,13 +749,14 @@ BestAction LocalSearch::find_best_action(vector<string>& groups, BestAction &cur
 
 
     vector<BestAction>
-    LocalSearch::score_deletions(vector<string> &groups, vertex_subgraph curr_solution, int threads,
+    LocalSearch::score_deletions(vector<string> &groups, const vertex_subgraph &curr_solution, int threads,
                                  unsigned n_reactions) {
         vector<BestAction> actions;
         // shared variables
         vector<size_t> solution_vec;
         solution_vec.insert(solution_vec.end(), curr_solution.begin(), curr_solution.end());
         unordered_set<size_t> art_points = find_articulation_points(curr_solution);
+        const uint64_t base_hash = subgraph_hash(curr_solution);
         // private variables
         vertex_subgraph priv_solution;
         double score;
@@ -640,24 +768,23 @@ BestAction LocalSearch::find_best_action(vector<string>& groups, BestAction &cur
 
             #pragma omp for nowait
             for (auto &i: solution_vec) {
-                // copy shared object to private
-                priv_solution = curr_solution;
-
                 if (!contains(art_points, i)) {
                     is_reaction = (unsigned)(graph[i].type == "reaction");
 
                     if ((n_reactions - is_reaction) >= min_reactions) {
+                        // copy shared object to private
+                        priv_solution = curr_solution;
                         priv_solution.erase(i);
 
-                        if (!solution_used(priv_solution)) {
+                        if (!solution_used(priv_solution, base_hash - vertex_hash(i))) {
                             score = objective_function(groups, graph, priv_solution, p_norm);
                             action = BestAction(
-                                score, priv_solution, Action::deletion, (int) i, -1,
+                                score, std::move(priv_solution), Action::deletion, (int) i, -1,
                                 n_reactions - is_reaction
                             );
 
                             #pragma omp critical
-                            actions.push_back(action);
+                            actions.push_back(std::move(action));
                         }
                     }
                 }
@@ -670,7 +797,7 @@ BestAction LocalSearch::find_best_action(vector<string>& groups, BestAction &cur
 
     vector<BestAction>
     LocalSearch::score_substitutions(
-        vector<string>& groups, vertex_subgraph curr_solution, vertex_subgraph neighbours,
+        vector<string>& groups, const vertex_subgraph &curr_solution, const vertex_subgraph &neighbours,
         int threads, unsigned n_reactions
     ) {
         // no neighbours => no substitutions
@@ -681,6 +808,18 @@ BestAction LocalSearch::find_best_action(vector<string>& groups, BestAction &cur
         // initializing shared variables
         vector<size_t> neighbour_vec(neighbours.begin(), neighbours.end());
         vector<size_t> vertices(curr_solution.begin(), curr_solution.end());
+        const uint64_t base_hash = subgraph_hash(curr_solution);
+        // For the summed objective the score is cheap and the connectivity
+        // check is not: score everything, then check connectivity best-first
+        // and keep only the first valid substitution (the only one that can
+        // be taken from the merged actions, as all kept actions are valid).
+        const bool lazy = objective_function == summed_objectives;
+        struct Candidate {
+            double score;
+            size_t vertex, neighbour;
+            int n_reactions;
+        };
+        vector<Candidate> candidates;
 
         // initializing private variables
         vertex_subgraph priv_solution;
@@ -693,32 +832,56 @@ BestAction LocalSearch::find_best_action(vector<string>& groups, BestAction &cur
             #pragma omp for nowait
             for(size_t &i : vertices) {
                 for (size_t &j : neighbour_vec) {
-                    // copy shared solution to private
-                    priv_solution = curr_solution;
-
                     add_int = (int)(graph[j].type == "reaction");
                     rem_int = (int)(graph[i].type == "reaction");
                     n_reaction_change = add_int - rem_int;
 
+                    if ((n_reactions + n_reaction_change) < min_reactions) continue;
+
+                    // copy shared solution to private
+                    priv_solution = curr_solution;
                     priv_solution.insert(j);
                     priv_solution.erase(i);
 
-                    if ((n_reactions + n_reaction_change) >= min_reactions) {
-                        if (subgraph_is_connected(priv_solution)) {
-                            if (!solution_used(priv_solution)) {
+                    if (solution_used(priv_solution, base_hash + vertex_hash(j) - vertex_hash(i)))
+                        continue;
 
-                                score = objective_function(groups, graph, priv_solution, p_norm);
-                                action = BestAction(
-                                    score, priv_solution, Action::substitution,
-                                    (int) i, (int) j,
-                                    n_reactions + n_reaction_change
-                                );
+                    if (lazy) {
+                        score = objective_function(groups, graph, priv_solution, p_norm);
+                        #pragma omp critical
+                        candidates.push_back({score, i, j, (int)(n_reactions + n_reaction_change)});
+                    } else if (subgraph_is_connected(priv_solution)) {
+                        score = objective_function(groups, graph, priv_solution, p_norm);
+                        action = BestAction(
+                            score, std::move(priv_solution), Action::substitution,
+                            (int) i, (int) j,
+                            n_reactions + n_reaction_change
+                        );
 
-                                #pragma omp critical
-                                actions.push_back(action);
-                            }
-                        }
+                        #pragma omp critical
+                        actions.push_back(std::move(action));
                     }
+                }
+            }
+        }
+
+        if (lazy) {
+            // thread order is arbitrary: break score ties by vertex ids
+            std::sort(candidates.begin(), candidates.end(),
+                [](const Candidate &a, const Candidate &b) {
+                    if (a.score != b.score) return a.score > b.score;
+                    if (a.vertex != b.vertex) return a.vertex < b.vertex;
+                    return a.neighbour < b.neighbour;
+                });
+            for (auto &c : candidates) {
+                vertex_subgraph candidate = curr_solution;
+                candidate.insert(c.neighbour);
+                candidate.erase(c.vertex);
+                if (subgraph_is_connected(candidate)) {
+                    actions.push_back(BestAction(
+                        c.score, std::move(candidate), Action::substitution,
+                        (int) c.vertex, (int) c.neighbour, c.n_reactions));
+                    break;
                 }
             }
         }
@@ -729,7 +892,7 @@ BestAction LocalSearch::find_best_action(vector<string>& groups, BestAction &cur
 
 
     BestAction
-    LocalSearch::find_best_action(vector<string>& groups, BestAction curr_solution,
+    LocalSearch::find_best_action(vector<string>& groups, const BestAction &curr_solution,
                                   int iter, double t, int threads) {
         vertex_subgraph neighbours = one_hop_neighbours(curr_solution.solution);
 
@@ -751,7 +914,8 @@ BestAction LocalSearch::find_best_action(vector<string>& groups, BestAction &cur
                 insertions, deletions, substitutions, action_greater);
 
         // collecting best action information
-        BestAction best_solution(-1., Action::no_move, curr_solution.n_reactions);
+        BestAction best_solution(
+            -numeric_limits<double>::infinity(), Action::no_move, curr_solution.n_reactions);
 
         bool moved = false;
         unsigned i;
@@ -771,6 +935,8 @@ BestAction LocalSearch::find_best_action(vector<string>& groups, BestAction &cur
             return best_solution;
 
         simulated_annealing(best_solution, curr_solution.solution, iter, t);
+        if (best_solution.action == Action::no_move)
+            best_solution.n_reactions = curr_solution.n_reactions;
 
         return best_solution;
     }
@@ -789,6 +955,7 @@ void LocalSearch::run_local_search(vector<string> &groups, int n_threads) {
     // re-setting logs
     score_progression.clear();
     solutions.clear();
+    solution_hashes.clear();
     converged = false;
 
     // generating a random seed if not generated before
@@ -807,7 +974,7 @@ void LocalSearch::run_local_search(vector<string> &groups, int n_threads) {
         }
     }
     solution = current_solution;
-    solutions.push_back(current_solution.solution);
+    add_solution(current_solution.solution);
 
     // starting local search
     converged = true;
@@ -836,7 +1003,7 @@ void LocalSearch::run_local_search(vector<string> &groups, int n_threads) {
         // log progression of optimal score at each iteration
         score_progression.push_back(current_solution.score);
         // log solution subnetwork
-        solutions.push_back(current_solution.solution);
+        add_solution(current_solution.solution);
         // log solution action
         action_progression.push_back(current_solution.action);
         // update temperature
@@ -898,7 +1065,9 @@ PyObject *LocalSearch::get_best_solution() {
     Graph::vertex_descriptor vertex;
     for (size_t vertex_idx : solution.solution) {
         vertex = boost::vertex(vertex_idx, graph);
-        PySet_Add(vertex_set, PyUnicode_FromString(graph[vertex].name.c_str()));
+        PyObject *name = PyUnicode_FromString(graph[vertex].name.c_str());
+        PySet_Add(vertex_set, name);
+        Py_DECREF(name);
     }
     return vertex_set;
 }
@@ -977,22 +1146,65 @@ void LocalSearch::precompute_objectives_py(vector<string>& groups) {
     precompute(groups, graph);
 }
 
+
+void LocalSearch::set_objectives_py(PyObject* objectives) {
+    if (!PyDict_Check(objectives))
+        throw IncorrectPyObjectElementType("'objectives' must be a python dictionary");
+    unordered_map<string, size_t> index;
+    Graph::vertex_iterator vertex, v_end;
+    for (tie(vertex, v_end) = boost::vertices(graph); vertex != v_end; ++vertex)
+        index[graph[*vertex].name] = *vertex;
+    PyObject *key, *value;
+    Py_ssize_t pos = 0;
+    while (PyDict_Next(objectives, &pos, &key, &value)) {
+        string name = pystring_to_string(key);
+        auto it = index.find(name);
+        if (it == index.end())
+            throw std::invalid_argument(
+                str(format("Node '%1%' with an objective is not in the graph") % name));
+        double objective = PyFloat_AsDouble(value);
+        if (PyErr_Occurred())
+            throw std::invalid_argument(
+                str(format("Objective of node '%1%' is not a number") % name));
+        graph[it->second].objective = objective;
+    }
+}
+
+
+void LocalSearch::set_size_null(vector<double> &mean, vector<double> &sd) {
+    if (mean.size() != sd.size())
+        throw std::invalid_argument("'mean' and 'sd' must have the same length");
+    graph[boost::graph_bundle].size_mean = mean;
+    graph[boost::graph_bundle].size_sd = sd;
+}
+
 PyObject *LocalSearch::get_objective_values() {
     if (precompute_objectives && objectives_computed[0].empty() && objectives_computed[1].empty()) {
         throw std::invalid_argument(
             "No values computed yet, please call 'precompute' or 'run_local_search' first!"
         );
     }
+    if (this->objective_function != microbiome_reaction_dysregulation &&
+        this->objective_function != reaction_dysregulation &&
+        this->objective_function != summed_objectives) {
+        throw std::runtime_error("Currently only single-omics and metabolome-microbiome analyses are supported");
+    }
+    // PyDict_SetItem does not steal references: release what we create
     PyObject *objectives = PyDict_New(), *vertices = PyDict_New();
     Graph::vertex_iterator vertex, v_end;
     for (tie(vertex, v_end) = boost::vertices(graph); vertex != v_end; ++vertex) {
         if (graph[*vertex].type == "reaction") {
-            PyDict_SetItem(vertices,
-                           PyUnicode_FromString(graph[*vertex].name.c_str()),
-                           PyFloat_FromDouble(graph[*vertex].objective));
+            PyObject *name = PyUnicode_FromString(graph[*vertex].name.c_str());
+            PyObject *value = PyFloat_FromDouble(graph[*vertex].objective);
+            PyDict_SetItem(vertices, name, value);
+            Py_DECREF(name);
+            Py_DECREF(value);
         }
     }
-    PyDict_SetItem(objectives, PyUnicode_FromString("nodes"), vertices);
+    PyObject *key = PyUnicode_FromString("nodes");
+    PyDict_SetItem(objectives, key, vertices);
+    Py_DECREF(key);
+    Py_DECREF(vertices);
     // only in this case edge_values are required
     if (this->objective_function == microbiome_reaction_dysregulation) {
         PyObject *edges = PyDict_New();
@@ -1005,13 +1217,16 @@ PyObject *LocalSearch::get_objective_values() {
                 tgt = graph[target(*edge, graph)].name;
                 PyTuple_SetItem(pyedge, 0, PyUnicode_FromString(src.c_str()));
                 PyTuple_SetItem(pyedge, 1, PyUnicode_FromString(tgt.c_str()));
-                PyDict_SetItem(edges, pyedge, PyFloat_FromDouble(graph[*edge].objective));
+                PyObject *value = PyFloat_FromDouble(graph[*edge].objective);
+                PyDict_SetItem(edges, pyedge, value);
+                Py_DECREF(pyedge);
+                Py_DECREF(value);
             }
         }
-        PyDict_SetItem(objectives, PyUnicode_FromString("edges"), edges);
-    }
-    else if (this->objective_function != reaction_dysregulation) {
-        throw std::runtime_error("Currently only single-omics and metabolome-microbiome analyses are supported");
+        key = PyUnicode_FromString("edges");
+        PyDict_SetItem(objectives, key, edges);
+        Py_DECREF(key);
+        Py_DECREF(edges);
     }
     return objectives;
 }

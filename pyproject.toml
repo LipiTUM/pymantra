@@ -1,13 +1,14 @@
 [build-system]
 requires = [
-    "setuptools", "wheel", "Cython", "numpy>1.20.0"
+    "setuptools", "wheel", "Cython==3.3.0", "numpy>1.20.0"
 ]
 build-backend = "setuptools.build_meta"
 
 
 [project]
 name = "pymantra"
-version = "1.0.2"
+version = "1.1.0"
+requires-python = ">=3.9"
 license = {text = "AGPLv3"}
 description = "Reaction-Centred Metabolic Network Analysis"
 readme = "README.md"
@@ -53,7 +54,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-experiments = ["scikit-bio", "openpyxl", "scikit-optimize"]
+experiments = ["Jinja2", "openpyxl", "scikit-bio", "scikit-optimize", "rich"]
 dev = ["pytest", "pytest-cov", "flake8", "coverage"]
 docs = [
     "Sphinx", "furo", "sphinxcontrib-bibtex", "sphinx-copybutton",
