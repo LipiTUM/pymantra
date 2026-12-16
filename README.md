@@ -98,7 +98,7 @@ The recommended installation is via `pip`.
 It has pre-compiled wheels available for all major operating systems.
 
 Generally using python version 3.10 or newer is recommended, but backwards
-compatability is ensured down to 3.8.
+compatability is ensured down to 3.9.
 
 If you would like to run the experiments presented in the paper (code in
 the [experiments folder](experiments)), please use the second option to install

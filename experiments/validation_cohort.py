@@ -6,6 +6,7 @@ import pickle
 import matplotlib.pyplot as plt
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import average_precision_score, roc_auc_score
 from utils import (
     _combined_estimates,
     generate_search_space,
@@ -54,7 +55,7 @@ residuals = _combined_estimates(
     graph,
     pd.concat([met_data, validation_met_data], axis=1).T,
     pd.concat([sample_groups, validation_groups]),
-    range(sample_groups.size),
+    set(sample_groups.index),
     "Control",
     score=score,
     recompute_non_passing=True,
@@ -95,6 +96,13 @@ total_model.fit(discovery_data, sample_groups)
 
 met_model = RandomForestClassifier(random_state=123)
 met_model.fit(met_data.T, sample_groups)
+
+for name, model, x in (("mantra", total_model, validation_data),
+                       ("metabolites", met_model, validation_met_data.T)):
+    prob = model.predict_proba(x)[:, list(model.classes_).index("CD")]
+    print(f"validation {name}{suffix}: "
+          f"ROC-AUC {roc_auc_score(validation_groups == 'CD', prob):.3f}, "
+          f"AP {average_precision_score(validation_groups == 'CD', prob):.3f}")
 
 # roc => main figure
 fig, ax = plt.subplots(figsize=(12, 12))
